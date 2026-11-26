@@ -1,0 +1,48 @@
+# Public cases bundled under data/. Paths are relative to the data directory.
+# "recommended" holds the controls used for each case by the 0.1.0 case notebooks.
+cases:
+  rotor67:
+    title: NASA Rotor 67 (14 design-speed sections)
+    kind: transonic fan rotor
+    rows: 1
+    geometry: rotor67/rotor67.geomTurbo
+    source: NASA TP-2879 (Strazisar, Wood, Hathaway and Suder, 1989)
+    licence: US Government work, public use
+    recommended:
+      s2m: {axial_nodes: 101, span_nodes: 41}
+  rotor67_closed:
+    title: NASA Rotor 67 with closed edges
+    kind: transonic fan rotor
+    rows: 1
+    geometry: rotor67/rotor67_closed.geomTurbo
+    source: NASA TP-2879 geometry with closed sections from a Stage 67 model
+    licence: public (project owner decision 2026-11-23)
+    recommended:
+      s2m: {axial_nodes: 141, span_nodes: 49, gap_cells: 3, le_strength: 0.5, te_strength: 0.5}
+  rotor37:
+    title: NASA Rotor 37
+    kind: transonic compressor rotor
+    rows: 1
+    geometry: rotor37/rotor37.geomTurbo
+    source: NASA Lewis Stage 37 report (Moore and Reid)
+    licence: public (project owner decision 2026-11-23)
+    recommended:
+      s2m: {axial_nodes: 141, span_nodes: 49, gap_cells: 3, le_strength: 0.5, te_strength: 0.5}
+  stage35:
+    title: NASA Stage 35
+    kind: single compressor stage
+    rows: 2
+    geometry: stage35/stage35.geomTurbo
+    source: NASA Lewis Stage 35 report (Reid and Moore)
+    licence: public (project owner decision 2026-11-23)
+    recommended:
+      s2m: {axial_nodes: 141, span_nodes: 49, gap_cells: 3, le_strength: 0.5, te_strength: 0.5}
+  tuda_glr:
+    title: TU Darmstadt GLR Open Stage (sectional model)
+    kind: 1.5-stage transonic compressor
+    rows: 3
+    geometry: tuda_glr/tuda_glr.turbogeom.yaml
+    source: TU Darmstadt Open Stage data set (GPPS 2021); sections from its reference mesh
+    licence: public (project owner decision 2026-11-23)
+    recommended:
+      s2m: {axial_nodes: 141, span_nodes: 49, gap_cells: 3, le_strength: 0.5, te_strength: 0.5}

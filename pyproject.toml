@@ -1,0 +1,79 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "paraturbo"
+dynamic = ["version"]
+description = "Parametric design, modification and fitting of axial turbomachinery blades, S2m boundary-layer and clearance meshing, and body-force fields and solver inputs"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "LICENSE.unsflow", "NOTICE"]
+dependencies = ["numpy>=1.26", "scipy>=1.12", "PyYAML>=6"]
+keywords = ["turbomachinery", "axial-compressor", "parametric-design", "blade-geometry", "throughflow", "body-force-model"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Homepage = "https://github.com/CHOSENX-GPU/ParaTurbo"
+Repository = "https://github.com/CHOSENX-GPU/ParaTurbo"
+Issues = "https://github.com/CHOSENX-GPU/ParaTurbo/issues"
+Documentation = "https://github.com/CHOSENX-GPU/ParaTurbo/blob/main/docs/index.md"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "jupytext>=1.16"]
+dev = ["pytest>=8", "ruff>=0.6", "jupytext>=1.16", "nbstripout>=0.7", "pre-commit>=3"]
+docs = ["sphinx>=7", "myst-parser>=3", "myst-nb>=1", "numpydoc>=1.7", "furo>=2024.1"]
+review = ["matplotlib>=3.8"]
+plot = ["matplotlib>=3.8"]
+notebook = ["jupyterlab>=4", "plotly>=6", "nbclient>=0.10", "ipykernel>=6", "matplotlib>=3.8", "jupytext>=1.16"]
+
+[project.scripts]
+paraturbo = "paraturbo.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/paraturbo"]
+
+[tool.hatch.version]
+path = "src/paraturbo/_version.py"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+addopts = "-ra --strict-markers"
+markers = ["slow: a test that takes more than five seconds"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = [".work", "cases_private", "examples/*/*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "NPY", "D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["D", "E501"]
+"tools/**/*.py" = ["D"]
+# Example scripts start with the jupytext header and read like notebook cells.
+"examples/**/*.py" = ["D100", "E402"]
+# Upstream unsflow kernels keep their original text (see LICENSE.unsflow).
+"src/paraturbo/grid/_tfi.py" = ["D", "E", "UP", "NPY"]
+"src/paraturbo/_internal/donors.py" = ["D", "E", "UP", "NPY"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/data", "/tests", "/docs", "/examples", "/benchmarks", "/tools", "/assets", "/README.md", "/README.zh-CN.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/CITATION.cff", "/LICENSE", "/LICENSE.unsflow", "/NOTICE", "/AGENTS.md", "/pyproject.toml"]
+exclude = ["/.work", "/.claude", "/cases_private", "/reference", "/benchmarks/output", "*.png", "*.pyc"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"data" = "paraturbo/data"

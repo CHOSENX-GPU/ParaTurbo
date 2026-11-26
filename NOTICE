@@ -1,0 +1,54 @@
+ParaTurbo used ParaGrid by Francesco Neri for parametric geometry and S1 meshing.
+ParaGrid was removed in v1.0.0.
+
+The native two-dimensional meridional partition, bounded spacing envelopes,
+elliptic smoothing and quality metrics are derived from TurboAutoMesh (MIT),
+reference commit 170e6095a698854f3409b04c1cb4ffcdfa7329aa.
+Copyright (c) 2026 TurboAutoMesh Contributors. The MIT permission notice and
+warranty disclaimer in LICENSE apply to these portions as well.
+
+ParaTurbo is based on the grid and turbo modules of unsflow by Francesco Neri
+and the Propulsion & Power group at Delft University of Technology.
+https://github.com/Propulsion-Power-TU-Delft/unsflow
+Source revision b5271f4a9fb090226d5b0a40626edf3df3bf6e9f.
+_tfi.py, _donors.py and turbo.py are MIT licensed. The open-fraction formula in grid.py follows unsflow/grid/blade.py. See LICENSE.unsflow.
+
+The sectional geometry reader, conformal meridional coordinate, metal cuts,
+normal projection, blade-section measurements and inverse mapping originate in
+BFMkit v0.1.1 (709bd39eaa5d13d7bc0b3b6ab681f1a1ce874892), under MPL-2.0.
+The integration and public API are licensed under the MIT License. See LICENSE.
+
+The Rotor 67 design-speed geometry is derived from NASA TP-2879, Tables I and II
+and the rounded edges in Figure 4, by Strazisar, Wood, Hathaway and Suder (1989).
+The NASA record identifies a US Government work available for public use.
+https://ntrs.nasa.gov/citations/19900001929
+
+The separate pascalPost/turbomesh project (AGPL-3.0), revision
+16d0da10cf0c20b09ffca7067199b3ef712cc5a1, was consulted for 2D blocking,
+elliptic smoothing and near-wall mesh presentation. The former S1 implementation
+used independently written O4H rings, coupled H sectors, axial extensions, and mesh views.
+https://github.com/pascalPost/turbomesh
+
+The local nose topology follows the authors’ meridional C/H1/H2/D and annulus arrangement. The public package implements the partition from supplied walls or case-specific control blocks. Research geometry and reference mesh coordinates remain external.
+
+Bundled geometry (data/, see data/<case>/README.md for each source):
+- NASA Rotor 67 and its closed-edge variant: NASA TP-2879 (US Government work).
+- NASA Rotor 37 and NASA Stage 35: NASA Lewis Research Center single-stage
+  transonic compressor reports by Reid and Moore.
+- TU Darmstadt GLR Open Stage: sectional model derived from the TU Darmstadt Open
+  Stage data set (GPPS 2021).
+
+The CTurboBFM grid-file writer follows the input reader of
+Propulsion-Power-TU-Delft/CTurboBFM (MIT), revision
+d5b93508493f5dc61d4c61cf768893e2be5927e6. No CTurboBFM code is included.
+https://github.com/Propulsion-Power-TU-Delft/CTurboBFM
+
+The parametric section module uses the derived NACA 65-010 ordinate data from
+NACA TN 3916, Table I. The DCA regression uses NACA Report 1146, Table II.
+Both tables are NACA public-domain data.
+https://ntrs.nasa.gov/citations/19930084843
+https://ntrs.nasa.gov/citations/19930092175
+
+The section methods implement published equations independently, including
+Shen et al. (doi 10.1007/s42401-026-00454-5), Kulfan (doi 10.2514/1.29958),
+BladeCAD (NASA TM 107262) and Agromayor et al. (doi 10.1016/j.cad.2020.102987).

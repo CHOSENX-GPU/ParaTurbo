@@ -1,0 +1,2 @@
+# Paths exempted from content checks. Each entry needs a reason and is reviewed in the
+# release checklist; nothing listed here may be published unchanged.

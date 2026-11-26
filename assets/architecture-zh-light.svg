@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" width="100%" role="img" aria-label="ParaTurbo 五层单向包架构（浅色版）">
+  <defs>
+    <style>
+      .bg { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1.5; }
+      .box { fill: #F8FAFC; stroke: #CBD5E1; stroke-width: 1.5; rx: 8; }
+      .box-api { fill: #EFF6FF; stroke: #0284C7; stroke-width: 1.8; rx: 8; }
+      .box-des { fill: #ECFEFF; stroke: #0891B2; stroke-width: 1.8; rx: 8; }
+      .box-bfm { fill: #FEF3C7; stroke: #D97706; stroke-width: 1.8; rx: 8; }
+      .box-s2m { fill: #ECFDF5; stroke: #059669; stroke-width: 1.8; rx: 8; }
+      .title { font-family: 'Microsoft YaHei', 'Segoe UI', sans-serif; font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .sub { font-family: 'Consolas', 'Microsoft YaHei', monospace; font-size: 11px; fill: #334155; }
+      .note { font-family: 'Microsoft YaHei', 'Segoe UI', sans-serif; font-size: 11px; font-weight: 600; fill: #0284C7; }
+      .edge { stroke: #64748B; stroke-width: 1.4; stroke-dasharray: 4,3; fill: none; }
+    </style>
+  </defs>
+
+  <rect width="920" height="380" rx="12" class="bg" />
+  <text x="460" y="27" text-anchor="middle" class="title" font-size="16">ParaTurbo 五层单向依赖包架构（AST 契约强制验证）</text>
+
+  <rect x="28" y="42" width="864" height="50" class="box-api" />
+  <text x="44" y="63" class="title" fill="#0369A1">L5 · 公开门面、配方与命令行</text>
+  <text x="275" y="63" class="sub">paraturbo.* (load, fit, modify, compare, check, jacobian) · cli.py (8 个子命令) · recipes.py</text>
+  <text x="44" y="81" class="note">内核严格使用 SI 国际单位，门面接口按需换算，所有操作返回不可变 Machine，异常统一继承 ParaTurboError</text>
+
+  <rect x="28" y="104" width="864" height="66" class="box-des" />
+  <text x="44" y="125" class="title" fill="#0E7490">L4 · 多族参数化成型、改型、流道与敏度模块 (design/, law.py)</text>
+  <text x="44" y="143" class="sub">正向/拟合: ParametricBlade (CurvatureSpline/G2/Cut) · DualCST · SuctionThickness (|κ_ss|t&lt;1) · FieldBlade</text>
+  <text x="44" y="160" class="sub">改型与优化: Engineering · Hicks-Henne/B-Spline 凸包 · 顺流 FFD/DMFFD · DesignVector · ModalBasis · 伴随/Sobolev</text>
+
+  <rect x="28" y="182" width="540" height="48" class="box" />
+  <text x="44" y="202" class="title">L3a · 格式导出器 (export/)</text>
+  <text x="44" y="220" class="sub">geomTurbo · ParaTurbo/TurboGeom YAML · CTurboBFM · SU2_BFM · VTK · OBJ/NPZ</text>
+
+  <rect x="582" y="182" width="310" height="48" class="box" />
+  <text x="598" y="202" class="title">L3b · 工程绘图视图 (plot/)</text>
+  <text x="598" y="220" class="sub">machine.plot() · compare.plot() · 无头 Agg</text>
+
+  <rect x="28" y="242" width="330" height="60" class="box-bfm" />
+  <text x="44" y="263" class="title" fill="#B45309">L2a · 体积力场引擎 (fields/)</text>
+  <text x="44" y="280" class="sub">blade_fields() · reconstruct() · sample_on_mesh()</text>
+  <text x="44" y="294" class="sub">中弧面法向 (n_z, n_θ, n_r) 与间隙堵塞掩膜</text>
+
+  <rect x="372" y="242" width="352" height="60" class="box-s2m" />
+  <text x="388" y="263" class="title" fill="#047857">L2b · 原生子午网格引擎 (grid/)</text>
+  <text x="388" y="280" class="sub">WallSpacing (y+) · GapSpacing · 有界增长 1D + PDE</text>
+  <text x="388" y="294" class="sub">进口轮毂球头拓扑 · 可选延迟加载 TurboAutoMesh 桥接</text>
+
+  <rect x="738" y="242" width="154" height="60" class="box" />
+  <text x="754" y="263" class="title">L2c · 气动性能 (turbo/)</text>
+  <text x="754" y="280" class="sub">叶尖马赫数与级</text>
+  <text x="754" y="294" class="sub">压气机性能换算核</text>
+
+  <rect x="28" y="314" width="864" height="52" class="box" />
+  <text x="44" y="335" class="title">L1 · 底层几何模型、回转流面与内置标模数据 (geometry/, cases/, errors.py)</text>
+  <text x="44" y="353" class="sub">Machine · BladeRow (Cut 截平尾缘与吸力面自动判别) · StreamSurface (ds²=dm²+r²dθ²) · 多格式读取器 · 4 标模</text>
+
+  <line x1="365" y1="248" x2="365" y2="296" class="edge" />
+  <line x1="731" y1="248" x2="731" y2="296" class="edge" />
+</svg>

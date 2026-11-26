@@ -1,0 +1,22 @@
+{
+ "bulb": [
+  "C",
+  "D",
+  "H1",
+  "H2",
+  "annulus"
+ ],
+ "s2m": {
+  "inlet": 0,
+  "outlet": 100,
+  "row0.LE": 30,
+  "row0.TE": 70
+ },
+ "s2m_controls": {
+  "inlet": 0,
+  "outlet": 100,
+  "row0.LE": 37,
+  "row0.TE": 49,
+  "survey": 18
+ }
+}

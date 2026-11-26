@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="ParaTurbo Logo">
+  <defs>
+    <linearGradient id="ptBgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#1E293B" />
+    </linearGradient>
+    <linearGradient id="ptCyanGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+    <linearGradient id="ptTealGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <marker id="ptNormArr" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FBBF24" />
+    </marker>
+  </defs>
+
+  <!-- Hexagon Badge (Cohesive Sibling to TurboAutoMesh) -->
+  <polygon points="60,6 107,33 107,87 60,114 13,87 13,33" fill="url(#ptBgGrad)" stroke="#38BDF8" stroke-width="2.5" stroke-linejoin="round" />
+
+  <!-- Meridional S2m Streamlines & Endwalls -->
+  <g stroke="#334155" stroke-width="1.2" fill="none">
+    <path d="M21,34 Q60,26 99,32" stroke="#64748B" stroke-width="1.6" />
+    <path d="M21,88 Q60,82 99,78" stroke="#64748B" stroke-width="1.6" />
+    <path d="M22,48 Q60,40 98,44" stroke-dasharray="3,2" />
+    <path d="M22,62 Q60,55 98,56" stroke-dasharray="3,2" />
+    <path d="M22,76 Q60,69 98,67" stroke-dasharray="3,2" />
+  </g>
+
+  <!-- Parametric Camber Curve & Blade Airfoil Section -->
+  <path d="M31,74 C36,49 56,34 89,29 C79,52 59,70 31,74 Z" fill="url(#ptCyanGrad)" fill-opacity="0.34" stroke="#F8FAFC" stroke-width="2.1" stroke-linejoin="round" />
+  <path d="M32,73 C47,54 66,41 88,30" fill="none" stroke="url(#ptTealGrad)" stroke-width="2.0" stroke-linecap="round" />
+
+  <!-- Camber Normals (BFM Body-Force Vector Signature) -->
+  <g stroke="#FBBF24" stroke-width="1.5" marker-end="url(#ptNormArr)">
+    <line x1="44" y1="59" x2="36" y2="48" />
+    <line x1="59" y1="47" x2="52" y2="36" />
+    <line x1="74" y1="37" x2="69" y2="26" />
+  </g>
+
+  <!-- Parametric Control Nodes -->
+  <g fill="#34D399" stroke="#0F172A" stroke-width="1.2">
+    <circle cx="32" cy="73" r="3.1" />
+    <circle cx="59" cy="47" r="3.1" />
+    <circle cx="88" cy="30" r="3.1" />
+  </g>
+</svg>

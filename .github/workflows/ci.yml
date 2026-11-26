@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+      MPLBACKEND: "Agg"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,review]"
+      - name: Lint
+        run: ruff check src tests benchmarks examples
+      - name: Check public hygiene
+        run: python -X utf8 tools/check_private.py
+      - name: Run fast tests
+        run: python -X utf8 -m pytest -q -m "not slow"
+      - name: Run golden, doctest and example checks
+        run: python -X utf8 -m pytest -q tests/test_golden.py tests/test_doctests.py tests/test_examples.py
+
+  wheel-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12"]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+      MPLBACKEND: "Agg"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install build tools
+        run: python -m pip install --upgrade pip build
+      - name: Build distributions
+        run: python -m build --wheel --sdist
+      - name: Install wheel in an isolated environment
+        shell: bash
+        env:
+          SMOKE_VENV: ${{ runner.temp }}/smoke-venv
+        run: |
+          python -m venv "$SMOKE_VENV"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            smoke_python="$SMOKE_VENV/Scripts/python.exe"
+          else
+            smoke_python="$SMOKE_VENV/bin/python"
+          fi
+          wheels=(dist/*.whl)
+          "$smoke_python" -m pip install "${wheels[0]}"
+      - name: Run installed package smoke checks
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          SMOKE_VENV: ${{ runner.temp }}/smoke-venv
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            smoke_python="$SMOKE_VENV/Scripts/python.exe"
+            smoke_cli="$SMOKE_VENV/Scripts/paraturbo.exe"
+          else
+            smoke_python="$SMOKE_VENV/bin/python"
+            smoke_cli="$SMOKE_VENV/bin/paraturbo"
+          fi
+          "$smoke_cli" --help
+          "$smoke_cli" cases
+          "$smoke_cli" info rotor37
+          "$smoke_python" - <<'PY'
+          import os
+          from pathlib import Path
+          import paraturbo as pt
+
+          package = Path(pt.__file__).resolve()
+          assert package.is_relative_to(Path(os.environ["SMOKE_VENV"]).resolve())
+          assert not package.is_relative_to(Path(os.environ["GITHUB_WORKSPACE"]).resolve())
+          r67 = pt.cases.load("rotor67")
+          r37 = pt.cases.load("rotor37")
+          mod = pt.modify(r37).sweep(0.002).build()
+          assert pt.check(mod).valid
+          fields = pt.blade_fields(r67)
+          mesh = pt.grid.s2m(r67, fields.reconstruct())
+          assert mesh.z.shape[0] > 10
+          PY

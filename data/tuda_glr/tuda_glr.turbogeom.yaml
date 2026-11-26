@@ -1,0 +1,341 @@
+turbogeom: 1
+name: tuda_glr
+units: m
+description: TU Darmstadt GLR-OpenStage 1.5-stage sectioned geometry without hub/tip
+  fillets (endwalls from tuda_glr.geomTurbo; midspan blade profiles reconstructed
+  from reference mesh)
+domain:
+  z_in: -0.545
+  z_out: 0.4
+  source: AutoGrid5 medium reference domain
+endwalls:
+  hub:
+  - file: sections/hub_1.csv
+    interpolation: polyline
+  shroud:
+  - file: sections/shroud_1.csv
+    interpolation: polyline
+rows:
+- name: rotor
+  role: rotor
+  blade_count: 16
+  rpm: 20000.0
+  tip_gap:
+    le: 0.000735
+    te: 0.000735
+    source: case.yaml design rule
+  hub_gap: null
+  blades:
+  - name: Main Blade
+    kind: main
+    le_treatment: as_given
+    te_treatment: as_given
+    sections:
+    - pressure: sections/row1_blade1_s01_ps.csv
+      suction: sections/row1_blade1_s01_ss.csv
+    - pressure: sections/row1_blade1_s02_ps.csv
+      suction: sections/row1_blade1_s02_ss.csv
+    - pressure: sections/row1_blade1_s03_ps.csv
+      suction: sections/row1_blade1_s03_ss.csv
+    - pressure: sections/row1_blade1_s04_ps.csv
+      suction: sections/row1_blade1_s04_ss.csv
+    - pressure: sections/row1_blade1_s05_ps.csv
+      suction: sections/row1_blade1_s05_ss.csv
+    - pressure: sections/row1_blade1_s06_ps.csv
+      suction: sections/row1_blade1_s06_ss.csv
+    - pressure: sections/row1_blade1_s07_ps.csv
+      suction: sections/row1_blade1_s07_ss.csv
+    - pressure: sections/row1_blade1_s08_ps.csv
+      suction: sections/row1_blade1_s08_ss.csv
+    - pressure: sections/row1_blade1_s09_ps.csv
+      suction: sections/row1_blade1_s09_ss.csv
+    - pressure: sections/row1_blade1_s10_ps.csv
+      suction: sections/row1_blade1_s10_ss.csv
+    - pressure: sections/row1_blade1_s11_ps.csv
+      suction: sections/row1_blade1_s11_ss.csv
+    - pressure: sections/row1_blade1_s12_ps.csv
+      suction: sections/row1_blade1_s12_ss.csv
+    - pressure: sections/row1_blade1_s13_ps.csv
+      suction: sections/row1_blade1_s13_ss.csv
+    - pressure: sections/row1_blade1_s14_ps.csv
+      suction: sections/row1_blade1_s14_ss.csv
+    - pressure: sections/row1_blade1_s15_ps.csv
+      suction: sections/row1_blade1_s15_ss.csv
+    - pressure: sections/row1_blade1_s16_ps.csv
+      suction: sections/row1_blade1_s16_ss.csv
+    - pressure: sections/row1_blade1_s17_ps.csv
+      suction: sections/row1_blade1_s17_ss.csv
+    - pressure: sections/row1_blade1_s18_ps.csv
+      suction: sections/row1_blade1_s18_ss.csv
+    - pressure: sections/row1_blade1_s19_ps.csv
+      suction: sections/row1_blade1_s19_ss.csv
+    - pressure: sections/row1_blade1_s20_ps.csv
+      suction: sections/row1_blade1_s20_ss.csv
+    - pressure: sections/row1_blade1_s21_ps.csv
+      suction: sections/row1_blade1_s21_ss.csv
+    - pressure: sections/row1_blade1_s22_ps.csv
+      suction: sections/row1_blade1_s22_ss.csv
+    - pressure: sections/row1_blade1_s23_ps.csv
+      suction: sections/row1_blade1_s23_ss.csv
+    - pressure: sections/row1_blade1_s24_ps.csv
+      suction: sections/row1_blade1_s24_ss.csv
+    - pressure: sections/row1_blade1_s25_ps.csv
+      suction: sections/row1_blade1_s25_ss.csv
+    - pressure: sections/row1_blade1_s26_ps.csv
+      suction: sections/row1_blade1_s26_ss.csv
+    - pressure: sections/row1_blade1_s27_ps.csv
+      suction: sections/row1_blade1_s27_ss.csv
+    - pressure: sections/row1_blade1_s28_ps.csv
+      suction: sections/row1_blade1_s28_ss.csv
+    - pressure: sections/row1_blade1_s29_ps.csv
+      suction: sections/row1_blade1_s29_ss.csv
+    - pressure: sections/row1_blade1_s30_ps.csv
+      suction: sections/row1_blade1_s30_ss.csv
+    - pressure: sections/row1_blade1_s31_ps.csv
+      suction: sections/row1_blade1_s31_ss.csv
+    - pressure: sections/row1_blade1_s32_ps.csv
+      suction: sections/row1_blade1_s32_ss.csv
+    - pressure: sections/row1_blade1_s33_ps.csv
+      suction: sections/row1_blade1_s33_ss.csv
+    - pressure: sections/row1_blade1_s34_ps.csv
+      suction: sections/row1_blade1_s34_ss.csv
+    - pressure: sections/row1_blade1_s35_ps.csv
+      suction: sections/row1_blade1_s35_ss.csv
+    - pressure: sections/row1_blade1_s36_ps.csv
+      suction: sections/row1_blade1_s36_ss.csv
+    - pressure: sections/row1_blade1_s37_ps.csv
+      suction: sections/row1_blade1_s37_ss.csv
+    - pressure: sections/row1_blade1_s38_ps.csv
+      suction: sections/row1_blade1_s38_ss.csv
+    - pressure: sections/row1_blade1_s39_ps.csv
+      suction: sections/row1_blade1_s39_ss.csv
+    - pressure: sections/row1_blade1_s40_ps.csv
+      suction: sections/row1_blade1_s40_ss.csv
+    - pressure: sections/row1_blade1_s41_ps.csv
+      suction: sections/row1_blade1_s41_ss.csv
+    - pressure: sections/row1_blade1_s42_ps.csv
+      suction: sections/row1_blade1_s42_ss.csv
+    - pressure: sections/row1_blade1_s43_ps.csv
+      suction: sections/row1_blade1_s43_ss.csv
+    - pressure: sections/row1_blade1_s44_ps.csv
+      suction: sections/row1_blade1_s44_ss.csv
+    - pressure: sections/row1_blade1_s45_ps.csv
+      suction: sections/row1_blade1_s45_ss.csv
+    - pressure: sections/row1_blade1_s46_ps.csv
+      suction: sections/row1_blade1_s46_ss.csv
+    - pressure: sections/row1_blade1_s47_ps.csv
+      suction: sections/row1_blade1_s47_ss.csv
+    - pressure: sections/row1_blade1_s48_ps.csv
+      suction: sections/row1_blade1_s48_ss.csv
+    - pressure: sections/row1_blade1_s49_ps.csv
+      suction: sections/row1_blade1_s49_ss.csv
+    - pressure: sections/row1_blade1_s50_ps.csv
+      suction: sections/row1_blade1_s50_ss.csv
+    - pressure: sections/row1_blade1_s51_ps.csv
+      suction: sections/row1_blade1_s51_ss.csv
+    - pressure: sections/row1_blade1_s52_ps.csv
+      suction: sections/row1_blade1_s52_ss.csv
+    - pressure: sections/row1_blade1_s53_ps.csv
+      suction: sections/row1_blade1_s53_ss.csv
+    - pressure: sections/row1_blade1_s54_ps.csv
+      suction: sections/row1_blade1_s54_ss.csv
+    - pressure: sections/row1_blade1_s55_ps.csv
+      suction: sections/row1_blade1_s55_ss.csv
+    - pressure: sections/row1_blade1_s56_ps.csv
+      suction: sections/row1_blade1_s56_ss.csv
+    - pressure: sections/row1_blade1_s57_ps.csv
+      suction: sections/row1_blade1_s57_ss.csv
+    - pressure: sections/row1_blade1_s58_ps.csv
+      suction: sections/row1_blade1_s58_ss.csv
+- name: stator
+  role: stator
+  blade_count: 29
+  rpm: 0.0
+  tip_gap: null
+  hub_gap: null
+  blades:
+  - name: Main Blade
+    kind: main
+    le_treatment: as_given
+    te_treatment: as_given
+    sections:
+    - pressure: sections/row2_blade1_s01_ps.csv
+      suction: sections/row2_blade1_s01_ss.csv
+    - pressure: sections/row2_blade1_s02_ps.csv
+      suction: sections/row2_blade1_s02_ss.csv
+    - pressure: sections/row2_blade1_s03_ps.csv
+      suction: sections/row2_blade1_s03_ss.csv
+    - pressure: sections/row2_blade1_s04_ps.csv
+      suction: sections/row2_blade1_s04_ss.csv
+    - pressure: sections/row2_blade1_s05_ps.csv
+      suction: sections/row2_blade1_s05_ss.csv
+    - pressure: sections/row2_blade1_s06_ps.csv
+      suction: sections/row2_blade1_s06_ss.csv
+    - pressure: sections/row2_blade1_s07_ps.csv
+      suction: sections/row2_blade1_s07_ss.csv
+    - pressure: sections/row2_blade1_s08_ps.csv
+      suction: sections/row2_blade1_s08_ss.csv
+    - pressure: sections/row2_blade1_s09_ps.csv
+      suction: sections/row2_blade1_s09_ss.csv
+    - pressure: sections/row2_blade1_s10_ps.csv
+      suction: sections/row2_blade1_s10_ss.csv
+    - pressure: sections/row2_blade1_s11_ps.csv
+      suction: sections/row2_blade1_s11_ss.csv
+    - pressure: sections/row2_blade1_s12_ps.csv
+      suction: sections/row2_blade1_s12_ss.csv
+    - pressure: sections/row2_blade1_s13_ps.csv
+      suction: sections/row2_blade1_s13_ss.csv
+    - pressure: sections/row2_blade1_s14_ps.csv
+      suction: sections/row2_blade1_s14_ss.csv
+    - pressure: sections/row2_blade1_s15_ps.csv
+      suction: sections/row2_blade1_s15_ss.csv
+    - pressure: sections/row2_blade1_s16_ps.csv
+      suction: sections/row2_blade1_s16_ss.csv
+    - pressure: sections/row2_blade1_s17_ps.csv
+      suction: sections/row2_blade1_s17_ss.csv
+    - pressure: sections/row2_blade1_s18_ps.csv
+      suction: sections/row2_blade1_s18_ss.csv
+    - pressure: sections/row2_blade1_s19_ps.csv
+      suction: sections/row2_blade1_s19_ss.csv
+    - pressure: sections/row2_blade1_s20_ps.csv
+      suction: sections/row2_blade1_s20_ss.csv
+    - pressure: sections/row2_blade1_s21_ps.csv
+      suction: sections/row2_blade1_s21_ss.csv
+    - pressure: sections/row2_blade1_s22_ps.csv
+      suction: sections/row2_blade1_s22_ss.csv
+    - pressure: sections/row2_blade1_s23_ps.csv
+      suction: sections/row2_blade1_s23_ss.csv
+    - pressure: sections/row2_blade1_s24_ps.csv
+      suction: sections/row2_blade1_s24_ss.csv
+    - pressure: sections/row2_blade1_s25_ps.csv
+      suction: sections/row2_blade1_s25_ss.csv
+    - pressure: sections/row2_blade1_s26_ps.csv
+      suction: sections/row2_blade1_s26_ss.csv
+    - pressure: sections/row2_blade1_s27_ps.csv
+      suction: sections/row2_blade1_s27_ss.csv
+    - pressure: sections/row2_blade1_s28_ps.csv
+      suction: sections/row2_blade1_s28_ss.csv
+    - pressure: sections/row2_blade1_s29_ps.csv
+      suction: sections/row2_blade1_s29_ss.csv
+    - pressure: sections/row2_blade1_s30_ps.csv
+      suction: sections/row2_blade1_s30_ss.csv
+    - pressure: sections/row2_blade1_s31_ps.csv
+      suction: sections/row2_blade1_s31_ss.csv
+    - pressure: sections/row2_blade1_s32_ps.csv
+      suction: sections/row2_blade1_s32_ss.csv
+    - pressure: sections/row2_blade1_s33_ps.csv
+      suction: sections/row2_blade1_s33_ss.csv
+    - pressure: sections/row2_blade1_s34_ps.csv
+      suction: sections/row2_blade1_s34_ss.csv
+    - pressure: sections/row2_blade1_s35_ps.csv
+      suction: sections/row2_blade1_s35_ss.csv
+    - pressure: sections/row2_blade1_s36_ps.csv
+      suction: sections/row2_blade1_s36_ss.csv
+    - pressure: sections/row2_blade1_s37_ps.csv
+      suction: sections/row2_blade1_s37_ss.csv
+    - pressure: sections/row2_blade1_s38_ps.csv
+      suction: sections/row2_blade1_s38_ss.csv
+    - pressure: sections/row2_blade1_s39_ps.csv
+      suction: sections/row2_blade1_s39_ss.csv
+    - pressure: sections/row2_blade1_s40_ps.csv
+      suction: sections/row2_blade1_s40_ss.csv
+    - pressure: sections/row2_blade1_s41_ps.csv
+      suction: sections/row2_blade1_s41_ss.csv
+    - pressure: sections/row2_blade1_s42_ps.csv
+      suction: sections/row2_blade1_s42_ss.csv
+    - pressure: sections/row2_blade1_s43_ps.csv
+      suction: sections/row2_blade1_s43_ss.csv
+    - pressure: sections/row2_blade1_s44_ps.csv
+      suction: sections/row2_blade1_s44_ss.csv
+    - pressure: sections/row2_blade1_s45_ps.csv
+      suction: sections/row2_blade1_s45_ss.csv
+    - pressure: sections/row2_blade1_s46_ps.csv
+      suction: sections/row2_blade1_s46_ss.csv
+    - pressure: sections/row2_blade1_s47_ps.csv
+      suction: sections/row2_blade1_s47_ss.csv
+    - pressure: sections/row2_blade1_s48_ps.csv
+      suction: sections/row2_blade1_s48_ss.csv
+    - pressure: sections/row2_blade1_s49_ps.csv
+      suction: sections/row2_blade1_s49_ss.csv
+    - pressure: sections/row2_blade1_s50_ps.csv
+      suction: sections/row2_blade1_s50_ss.csv
+    - pressure: sections/row2_blade1_s51_ps.csv
+      suction: sections/row2_blade1_s51_ss.csv
+    - pressure: sections/row2_blade1_s52_ps.csv
+      suction: sections/row2_blade1_s52_ss.csv
+    - pressure: sections/row2_blade1_s53_ps.csv
+      suction: sections/row2_blade1_s53_ss.csv
+    - pressure: sections/row2_blade1_s54_ps.csv
+      suction: sections/row2_blade1_s54_ss.csv
+    - pressure: sections/row2_blade1_s55_ps.csv
+      suction: sections/row2_blade1_s55_ss.csv
+    - pressure: sections/row2_blade1_s56_ps.csv
+      suction: sections/row2_blade1_s56_ss.csv
+    - pressure: sections/row2_blade1_s57_ps.csv
+      suction: sections/row2_blade1_s57_ss.csv
+    - pressure: sections/row2_blade1_s58_ps.csv
+      suction: sections/row2_blade1_s58_ss.csv
+    - pressure: sections/row2_blade1_s59_ps.csv
+      suction: sections/row2_blade1_s59_ss.csv
+    - pressure: sections/row2_blade1_s60_ps.csv
+      suction: sections/row2_blade1_s60_ss.csv
+    - pressure: sections/row2_blade1_s61_ps.csv
+      suction: sections/row2_blade1_s61_ss.csv
+    - pressure: sections/row2_blade1_s62_ps.csv
+      suction: sections/row2_blade1_s62_ss.csv
+    - pressure: sections/row2_blade1_s63_ps.csv
+      suction: sections/row2_blade1_s63_ss.csv
+    - pressure: sections/row2_blade1_s64_ps.csv
+      suction: sections/row2_blade1_s64_ss.csv
+    - pressure: sections/row2_blade1_s65_ps.csv
+      suction: sections/row2_blade1_s65_ss.csv
+    - pressure: sections/row2_blade1_s66_ps.csv
+      suction: sections/row2_blade1_s66_ss.csv
+    - pressure: sections/row2_blade1_s67_ps.csv
+      suction: sections/row2_blade1_s67_ss.csv
+    - pressure: sections/row2_blade1_s68_ps.csv
+      suction: sections/row2_blade1_s68_ss.csv
+    - pressure: sections/row2_blade1_s69_ps.csv
+      suction: sections/row2_blade1_s69_ss.csv
+    - pressure: sections/row2_blade1_s70_ps.csv
+      suction: sections/row2_blade1_s70_ss.csv
+    - pressure: sections/row2_blade1_s71_ps.csv
+      suction: sections/row2_blade1_s71_ss.csv
+    - pressure: sections/row2_blade1_s72_ps.csv
+      suction: sections/row2_blade1_s72_ss.csv
+    - pressure: sections/row2_blade1_s73_ps.csv
+      suction: sections/row2_blade1_s73_ss.csv
+    - pressure: sections/row2_blade1_s74_ps.csv
+      suction: sections/row2_blade1_s74_ss.csv
+    - pressure: sections/row2_blade1_s75_ps.csv
+      suction: sections/row2_blade1_s75_ss.csv
+    - pressure: sections/row2_blade1_s76_ps.csv
+      suction: sections/row2_blade1_s76_ss.csv
+    - pressure: sections/row2_blade1_s77_ps.csv
+      suction: sections/row2_blade1_s77_ss.csv
+- name: ogv
+  role: stator
+  blade_count: 5
+  rpm: 0.0
+  tip_gap: null
+  hub_gap: null
+  blades:
+  - name: Main Blade
+    kind: main
+    le_treatment: as_given
+    te_treatment: as_given
+    sections:
+    - pressure: sections/row3_blade1_s01_ps.csv
+      suction: sections/row3_blade1_s01_ss.csv
+    - pressure: sections/row3_blade1_s02_ps.csv
+      suction: sections/row3_blade1_s02_ss.csv
+    - pressure: sections/row3_blade1_s03_ps.csv
+      suction: sections/row3_blade1_s03_ss.csv
+    - pressure: sections/row3_blade1_s04_ps.csv
+      suction: sections/row3_blade1_s04_ss.csv
+    - pressure: sections/row3_blade1_s05_ps.csv
+      suction: sections/row3_blade1_s05_ss.csv
+    - pressure: sections/row3_blade1_s06_ps.csv
+      suction: sections/row3_blade1_s06_ss.csv
+    - pressure: sections/row3_blade1_s07_ps.csv
+      suction: sections/row3_blade1_s07_ss.csv

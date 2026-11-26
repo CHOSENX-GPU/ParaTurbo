@@ -1,0 +1,33 @@
+# Environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Local agent workspaces, IDE metadata, secrets, and papers
+.work/
+.claude/
+cases_private/
+/reference/
+.env*
+
+# Generated benchmarks, grids, solver inputs, and OS metadata
+benchmarks/output/
+benchmarks/*/output/
+*.npz
+!tests/fixtures/**/*.npz
+*.su2
+*.vtu
+*.vts
+*.vtm
+*.cgns
+.DS_Store
+Thumbs.db

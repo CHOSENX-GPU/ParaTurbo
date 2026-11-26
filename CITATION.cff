@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "ParaTurbo: Multi-Route Parametric Turbomachinery Blade Geometry, Native S2m Meshing, and Body-Force Fields"
+message: "If you use ParaTurbo in your research or engineering projects, please cite it using the metadata below."
+type: software
+version: 1.0.0
+date-released: "2026-11-26"
+license: MIT
+repository-code: "https://github.com/CHOSENX-GPU/ParaTurbo"
+authors:
+  - name: "ParaTurbo Contributors"
+keywords:
+  - turbomachinery
+  - axial-compressor
+  - parametric-design
+  - blade-geometry
+  - body-force-model
+  - throughflow-mesh
+  - sobolev-smoothing
+  - adjoint-sensitivity

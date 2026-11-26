@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png binary
+*.npz binary
+*.geomTurbo -text
+data/** -text
+tests/fixtures/** -text
