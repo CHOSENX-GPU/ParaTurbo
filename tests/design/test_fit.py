@@ -41,7 +41,11 @@ def test_section_parameter_round_trip() -> None:
     for name in ("camber", "thickness", "le", "te"):
         actual = vars(getattr(design, name))
         for key, value in vars(getattr(desired, name)).items():
-            if not key.startswith("_"):
+            if key.startswith("_"):
+                continue
+            if isinstance(value, str):
+                assert actual[key] == value
+            else:
                 assert_allclose(actual[key], value, atol=0.004)
     assert result.deviation.mean < 3e-7
     assert result.deviation.maximum < 1e-6

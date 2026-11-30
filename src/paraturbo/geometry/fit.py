@@ -314,6 +314,8 @@ class BladeSurface:
 def split_closed_section(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Split a closed XYZ section at its smallest and largest z into two sides.
 
+    Every original vertex in ``points[:-1]`` is preserved without alteration.
+
     Parameters
     ----------
     points : numpy.ndarray, shape (n, 3)

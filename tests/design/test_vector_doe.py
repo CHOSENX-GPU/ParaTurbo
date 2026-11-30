@@ -15,9 +15,11 @@ from paraturbo.design.bumps import BSplineBump, BumpModifier, HicksHenneBump
 from paraturbo.design.channel import Channel, RowLayout, WallCurve
 from paraturbo.design.ffd import FFDModifier
 from paraturbo.design.field_blade import FieldBlade
+from paraturbo.design.sensitivity import _surface_fe, jacobian
 from paraturbo.design.spanlaw import SpanLaw
 from paraturbo.design.vector import DesignVector, ModalBasis
 from paraturbo.errors import GeometryError, InvalidDesignError, SettingsError
+from paraturbo.geometry._cuts import span_cut
 from paraturbo.geometry.fit import BladeSurface
 from paraturbo.geometry.model import Machine, Wall
 
@@ -26,6 +28,107 @@ matplotlib.use("Agg")
 SIDES = ("pressure", "suction")
 BUILD = dict(n_span=5, n_chord=25, edge_points=7)
 SAMPLE = dict(span=[0.17, 0.43, 0.79], n_chord=21, edge_points=7)
+
+
+def _scaled_blade(chord):
+    z = chord * np.array([-3.0, 4.0])
+    duct = Machine(
+        "scaled",
+        {
+            "hub": Wall(np.c_[z, np.full(2, 6 * chord)]),
+            "shroud": Wall(np.c_[z, np.full(2, 9 * chord)]),
+        },
+        (),
+    )
+    machine = ParametricBlade(chord=chord, blade_count=19).build(duct, **BUILD)
+    skins = machine.rows[0].surface.samples
+    ends = (skins["pressure"][2, [0, -1]] + skins["suction"][2, [0, -1]]) / 2
+    return machine, np.linalg.norm(ends[1] - ends[0])
+
+
+def test_modification_metre_defaults_scale_with_10_to_300_mm_chord():
+    limits = []
+    for chord in (0.01, 0.3):
+        baseline, reference = _scaled_blade(chord)
+        bump = BumpModifier((HicksHenneBump(chord_peak=0.5),), [0.0])
+        dmffd = FFDModifier.from_surface_targets(
+            baseline,
+            [("suction", 0.5, 0.5)],
+            [[0.0, 0.0, 0.0]],
+        )
+        laws = ("sweep", "le_sweep", "te_sweep")
+        dv = DesignVector.modification(
+            baseline,
+            laws=laws,
+            stations=1,
+            bumps=bump,
+            dmffd=dmffd,
+        )
+        widths = np.r_[np.full(3, 0.02), np.full(4, 0.002)] * reference
+        assert_allclose(dv.bounds, widths[:, None] * [-1.0, 1.0], rtol=1e-12)
+        limits.append(dv.bounds / chord)
+        builder = modify(baseline).sweep(0.001 * chord).append(bump).append(dmffd)
+        rebuilt = DesignVector.from_modifier(builder)
+        assert_allclose(
+            np.diff(rebuilt.bounds, axis=1).ravel() / 2, widths[[0, 3, 4, 5, 6]], rtol=1e-12
+        )
+        custom = DesignVector.modification(
+            baseline,
+            laws=laws,
+            stations=1,
+            bumps=bump,
+            bounds={"sweep": (-0.001, 0.001), "weights[0]": (-0.002, 0.002)},
+        )
+        assert_array_equal(custom.bounds[[0, 3]], [[-0.001, 0.001], [-0.002, 0.002]])
+    assert_allclose(*limits, rtol=1e-10, atol=1e-13)
+
+
+@pytest.mark.parametrize(
+    ("name", "ratio"),
+    [("lean", 0.02), ("camber_bump", 0.005), ("suction_thickness", 0.005),
+     ("pressure_thickness", 0.005), ("sweep", 0.02)],
+)
+def test_builder_length_defaults_match_m_and_mm_and_scale_with_chord(name, ratio):
+    bounds = []
+    for chord in (0.01, 0.3):
+        baseline, reference = _scaled_blade(chord)
+        nominal = 0.001 * chord
+        metre = getattr(modify(baseline), name)(nominal, units="m")
+        millimetre = getattr(modify(baseline), name)(nominal * 1000, units="mm")
+        dv_m, dv_mm = (DesignVector.from_modifier(b) for b in (metre, millimetre))
+        expected = [nominal - ratio * reference, nominal + ratio * reference]
+        assert_allclose(dv_m.bounds, [expected], rtol=1e-12)
+        assert_allclose(dv_mm.bounds, dv_m.bounds, rtol=1e-12)
+        assert_allclose(dv_mm.decode(dv_mm.x0), [nominal], rtol=1e-12)
+        override = DesignVector.from_modifier(millimetre, bounds={name: (-1.0, 1.0)})
+        assert_array_equal(override.bounds, [[-0.001, 0.001]])
+        bounds.append(dv_mm.bounds)
+    assert_allclose(bounds[1], 30 * bounds[0], rtol=1e-10)
+
+
+def test_builder_design_vector_recipe_frozen_modal_and_dmffd():
+    machine = ParametricBlade(chord=0.071, stagger=0.22).build(_duct(0.2), **BUILD)
+    target = FFDModifier.from_surface_targets(
+        machine, [("suction", 0.54, 0.4)], [[1e-6, -2e-6, 3e-6]],
+        lattice_shape=(2, 2, 2), damping=1e-3, pin_edges=False,
+    )
+    builder = (modify(machine).sweep(SpanLaw.linear(0.3, 0.7), "mm")
+               .append(target).lean(0.2, "deg"))
+    dv = builder.design_vector(stations=3)
+    assert dv.names[:3] == tuple(f"stage0.sweep[{i}]" for i in range(3))
+    assert_allclose(dv.decode(dv.x0)[3:6], [1e-6, -2e-6, 3e-6], rtol=0, atol=1e-16)
+    point = dv.x0 + np.linspace(-0.13, 0.14, dv.size)
+    frozen = dv.freeze({dv.names[0]: dv.decode(point)[0]})
+    modal = frozen.with_modal_basis(np.eye(frozen.size)[:, :2])
+    for candidate, x in ((dv, point), (frozen, frozen.x0 + 0.05), (modal, modal.x0 + 0.05)):
+        loaded = DesignVector.from_dict(candidate.to_dict())
+        assert loaded.names == candidate.names
+        assert_allclose(loaded.x0, candidate.x0, rtol=0, atol=1e-14)
+        assert_allclose(loaded.sample_surface(x, **SAMPLE), candidate.sample_surface(x, **SAMPLE),
+                        rtol=0, atol=1e-12)
+        tangent = candidate.surface_jacobian(x, **SAMPLE)
+        assert tangent is not None
+        assert_allclose(loaded.surface_jacobian(x, **SAMPLE), tangent, rtol=0, atol=1e-12)
 
 
 def _duct(slope=0.0):
@@ -243,6 +346,67 @@ def test_engineering_physical_units_and_zero(rotor37_machine):
         assert_allclose(_xyz(changed), _xyz(expected), atol=2e-15, rtol=0)
 
 
+def test_new_engineering_vector_matches_fluent_builder_and_replays(rotor37_machine):
+    machine = rotor37_machine
+    legacy = DesignVector.modification(machine, stations=1)
+    assert legacy.names == tuple(f"{name}[0]" for name in (
+        "sweep", "lean", "restagger", "recamber_le", "recamber_te", "thickness_scale",
+    ))
+    names = (
+        "le_thickness", "te_thickness", "te_wedge", "camber_bump", "thickness_shift",
+        "suction_thickness", "pressure_thickness", "le_sweep", "te_sweep",
+    )
+    settings = dict(
+        le_thickness_extent=0.16, te_thickness_extent=0.24, te_wedge_extent=0.22,
+        camber_center=0.43, camber_width=0.33, suction_center=0.62, suction_width=0.4,
+        pressure_center=0.41, pressure_width=0.55, edge_preserve_stagger=True,
+    )
+    bounds = {
+        "te_wedge": (-3, 3, "deg"), "camber_bump": (-0.1, 0.1, "mm"),
+        "suction_thickness": (-0.01, 0.01, "chord"),
+        "pressure_thickness": (-0.01, 0.01, "mprime"),
+        "le_sweep": (-0.4, 0.4, "mm"), "te_sweep": (-0.01, 0.01, "chord"),
+    }
+    dv = DesignVector.modification(machine, laws=names, stations=1, bounds=bounds, **settings)
+    p = [0.02, 0.02, np.deg2rad(0.3), 0.000025, 0.004, 0.0003, 0.00022, 0.00004, 0.0004]
+    assert dv.names == tuple(f"{name}[0]" for name in names)
+    assert dv.to_machine(dv.x0) is machine
+    assert dv.units[2:4] == ("deg", "mm") and dv.physical_units[2:4] == ("rad", "m")
+    expected = (modify(machine).le_thickness(p[0], extent=0.16).te_thickness(p[1], extent=0.24)
+                .te_wedge(0.3, "deg", extent=0.22)
+                .camber_bump(0.025, center=0.43, width=0.33, units="mm").thickness_shift(p[4])
+                .suction_thickness(p[5], center=0.62, width=0.4, units="chord")
+                .pressure_thickness(p[6], center=0.41, width=0.55, units="mprime")
+                .le_sweep(0.04, "mm", preserve_stagger=True)
+                .te_sweep(p[8], "chord", preserve_stagger=True).build(check=False))
+    changed = dv.to_machine(dv.encode(p))
+    assert_allclose(_xyz(changed), _xyz(expected), atol=2e-15, rtol=0)
+    record = dv.to_dict()
+    assert all(record["config"][key] == value for key, value in settings.items())
+    restored = DesignVector.from_dict(record)
+    assert restored.to_dict() == record
+    assert_allclose(_xyz(restored.to_machine(restored.encode(p))), _xyz(changed), atol=1e-12, rtol=0)
+    record = legacy.to_dict()
+    for key in settings:
+        record["config"].pop(key)
+    assert DesignVector.from_dict(record).names == legacy.names
+
+
+@pytest.mark.parametrize("units", ["chord", "mprime", "m"])
+def test_camber_vector_units_match_section_chord(small_annulus, units):
+    machine = small_annulus
+    dv = DesignVector.modification(machine, laws=("camber_bump",), stations=1,
+                                   bounds={"camber_bump": (-0.02, 0.02, units)})
+    row = machine.rows[0]
+    eta = 0.5
+    xyz = np.concatenate([span_cut(row, side, row.surface.chord, eta)[0] for side in SIDES])
+    chord_m = np.ptp(xyz[:, 2])
+    chord_q = chord_m / np.hypot(*xyz[0, :2])
+    gain = {"chord": 1, "mprime": chord_q, "m": chord_m}[units]
+    op, = dv._operations(np.array([0.001 * gain]))
+    assert float(op.camber_bump(eta)) == pytest.approx(0.001, rel=1e-12)
+
+
 @pytest.fixture(scope="module")
 def bump_vector(rotor37_machine):
     return DesignVector.modification(
@@ -450,6 +614,109 @@ def test_design_vector_pod_rejects_zero_rank_and_null_modes(small_annulus):
     with pytest.raises(SettingsError, match="numerical rank"):
         dv.from_svd([small_annulus, machines[0]], n_modes=2)
     assert dv.from_svd(numeric).size == dv.from_svd(machines, n_modes=1).size == 1
+
+
+def test_design_vector_area_pod_replay_and_recipe(small_annulus):
+    dv = DesignVector.modification(small_annulus, bumps=[HicksHenneBump(), BSplineBump()])
+    physical = [[6e-5, 0], [0, 3e-5], [-3e-5, -6e-5]]
+    machines = [small_annulus, *(dv.to_machine(dv.encode(p)) for p in physical)]
+    reduced = dv.from_svd(machines, metric="area", n_modes=2, solver="randomized", seed=5)
+    assert reduced.size == 2
+    assert reduced.units == ("m^2", "m^2")
+    assert reduced.to_machine(reduced.x0) is small_annulus
+    pod = reduced._state.basis
+    expected = machines[1]
+    point = reduced.encode(pod.project(_xyz(expected).ravel()))
+    assert_allclose(_xyz(reduced.to_machine(point)), _xyz(expected), atol=1e-14, rtol=0)
+    restored = DesignVector.from_dict(reduced.to_dict())
+    assert restored.to_dict() == reduced.to_dict()
+    assert_array_equal(restored.sample_surface(point, **SAMPLE),
+                       reduced.sample_surface(point, **SAMPLE))
+    assert_allclose(_xyz(restored.to_machine(point)), _xyz(expected), atol=1e-14, rtol=0)
+
+
+@pytest.mark.parametrize("metric", ["area", "sobolev"])
+def test_truncated_surface_pod_project_and_bounds_use_fe_metric(small_annulus, metric):
+    dv = DesignVector.modification(small_annulus, laws=("sweep",), stations=1)
+    row = small_annulus.rows[0]
+    surface = row.surface
+    s, u = np.meshgrid(surface.span, surface.chord, indexing="ij")
+    machines = []
+    for pattern in (np.ones_like(s), -(1 + s)**3 * (0.1 + u)):
+        delta = np.zeros_like(surface.samples["pressure"])
+        delta[..., 2] = 1e-4 * pattern
+        moved = surface.with_displacement(dict.fromkeys(SIDES, delta))
+        machines.append(replace(small_annulus, rows=(replace(row, surface=moved),)))
+
+    options = {"eps1": 1.7, "length_scale": 0.02} if metric == "sobolev" else {}
+    reduced = dv.from_svd(machines, n_modes=1, metric=metric, **options)
+    basis = reduced._state.basis
+    assert basis.surface_metric == metric
+    fe = _surface_fe(_xyz(small_annulus), tie_edges=True)
+    weight = fe.mass
+    if metric == "sobolev":
+        assert basis.surface_eps2 == pytest.approx(1.7 * 0.02**2)
+        weight = fe.operator(1.7, 1.7 * 0.02**2)
+    mode = fe.average @ basis.basis.reshape(-1, 3)
+    restored = ModalBasis.from_dict(basis.to_dict())
+    coefficients, euclidean = [], []
+    for machine in machines:
+        point = _xyz(machine).ravel()
+        delta = point - basis.origin
+        expected = np.sum(mode * (weight @ (fe.average @ delta.reshape(-1, 3))))
+        coefficients.append(expected)
+        euclidean.append((np.linalg.pinv(basis.basis) @ delta).item())
+        assert_allclose(basis.project(point), [expected], rtol=1e-12, atol=0)
+        assert_allclose(restored.project(point), [expected], rtol=1e-12, atol=0)
+    assert not np.allclose(coefficients, euclidean, rtol=1e-5, atol=0)
+    assert_allclose(reduced.bounds, [[min(0, *coefficients), max(0, *coefficients)]],
+                    rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("solver", ["full", "randomized"])
+def test_pod_full_energy_keeps_only_positive_modes(solver):
+    basis = ModalBasis.from_svd(np.diag([1., 1., 2., 0.]), energy=1.0, center=False, solver=solver)
+    assert_array_equal(basis.singular_values, [2., 1., 1.])
+    assert basis.basis.shape == (4, 3)
+    record = basis.to_dict()
+    assert "surface_metric" not in record
+    assert ModalBasis.from_dict(record).to_dict() == record
+
+
+def test_modal_box_bounds_include_joint_extrema(small_annulus):
+    dv = DesignVector.modification(small_annulus, laws=("sweep", "lean"), stations=1)
+    columns = dv._width[:, None] * np.array([[1., -1.], [0., 1.]])
+    bounds = [[-0.3, 0.3], [-0.3, 0.3]]
+    with pytest.raises(SettingsError, match="modal box inside the parent bounds"):
+        dv.with_modal_basis(columns, bounds=bounds)
+    accepted = dv.with_modal_basis(columns, bounds=[[-0.25, 0.25]] * 2)
+    assert_allclose(accepted._state.basis.reconstruct([0.25, -0.25])[0], dv.bounds[0, 1])
+    opted_in = dv.with_modal_basis(columns, bounds=bounds, allow_extrapolation=True)
+    restored = DesignVector.from_dict(opted_in.to_dict())
+    assert_array_equal(restored.bounds, bounds)
+    assert restored._state.basis.reconstruct([0.3, -0.3])[0] > dv.bounds[0, 1]
+
+
+@pytest.mark.parametrize("shifted", [False, True])
+def test_design_vector_jacobian_replay_capabilities_and_recipe(small_annulus, shifted):
+    dv = DesignVector.modification(small_annulus, laws=(), ffd=(2, 2, 2))
+    dv = dv.freeze(dv.names[15:])
+    point = dv.x0 + 0.02 * np.linspace(-1, 1, dv.size) if shifted else None
+    expected = dv.x0 if point is None else point
+    reduced = dv.from_jacobian(x=point, n_modes=4, metric="area", **SAMPLE)
+    assert reduced.size == 4
+    assert_array_equal(_xyz(reduced.to_machine(reduced.x0)), _xyz(dv.to_machine(expected)))
+    assert_array_equal(reduced.sample_surface(reduced.x0, **SAMPLE),
+                       dv.sample_surface(expected, **SAMPLE))
+    result = jacobian(reduced, outputs="surface", **SAMPLE)
+    assert set(result.capabilities["surface"].values()) == {"analytic"}
+    assert set(result.methods_used["surface"].values()) == {"analytic"}
+    restored = DesignVector.from_dict(reduced.to_dict())
+    assert restored.to_dict() == reduced.to_dict()
+    assert_array_equal(_xyz(restored.to_machine(restored.x0)), _xyz(dv.to_machine(expected)))
+    displaced = reduced.x0 + 0.1
+    assert_array_equal(restored.sample_surface(displaced, **SAMPLE),
+                       reduced.sample_surface(displaced, **SAMPLE))
 
 
 def _coarse_rotor(machine):

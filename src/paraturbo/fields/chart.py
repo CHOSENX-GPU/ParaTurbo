@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +17,7 @@ from paraturbo.fields.sections import section_measures
 from paraturbo.fields.unsflow import open_fraction_from_unsflow
 from paraturbo.geometry._cuts import SIDES, span_cut
 from paraturbo.geometry.fit import TrailingEdge
+from paraturbo.geometry.model import BladeRow, Machine
 
 #: Default chart resolution used for every validated case.
 SPAN_NODES = 33
@@ -76,9 +77,10 @@ class BladeFields:
     chord : numpy.ndarray, shape (n_chord,)
         Chord fraction of each chart column, 0 at the leading and 1 at the trailing edge.
     theta_lower, theta_upper : numpy.ndarray, shape (span, chord)
-        Azimuth in radians of the two metal sides at each node.
+        Azimuth in radians of the main family's two metal sides at each node.
     blockage_factor : numpy.ndarray, shape (span, chord)
-        Open pitch fraction ``b = 1 - N (theta_upper - theta_lower) / (2 pi)``.
+        Open circumference fraction after summing each family's blade count times
+        its angular metal width divided by ``2 pi``.
     normal : numpy.ndarray, shape (span, chord, 3)
         Unit normal of the camber surface as (n_z, n_theta, n_r), with positive
         circumferential component; NaN on merged edge nodes.
@@ -97,6 +99,10 @@ class BladeFields:
         Identity of the source blade row.
     edge_signature : tuple of float, optional
         Sampled physical LE and TE coordinates of the source row, in metres.
+    family_counts : tuple of int, optional
+        Blade counts in main-family and then splitter order.
+    family_widths_rad : tuple of numpy.ndarray, optional
+        Angular metal widths in radians, in the same order as ``family_counts``.
     """
 
     z: np.ndarray
@@ -115,6 +121,8 @@ class BladeFields:
     row_id: str | None = None
     row_name: str | None = None
     edge_signature: tuple[float, ...] | None = None
+    family_counts: tuple[int, ...] | None = None
+    family_widths_rad: tuple[np.ndarray, ...] | None = None
 
     @property
     def camber_theta(self) -> np.ndarray:
@@ -134,6 +142,8 @@ class BladeFields:
             self.normal,
             self.te_type,
             self.te_endpoints,
+            self.family_counts,
+            self.family_widths_rad,
         )
 
     def reference_xyz(self) -> dict[str, np.ndarray]:
@@ -184,7 +194,16 @@ class BladeFields:
         Returns
         -------
         BladeSkins
+
+        Raises
+        ------
+        SettingsError
+            The chart combines blockage from multiple blade families.
         """
+        if self.family_counts is not None and len(self.family_counts) > 1:
+            raise SettingsError(
+                "Cannot reconstruct a single blade skin from a multi-family BladeFields chart."
+            )
         opening = self.blockage_factor
         if unsflow_blade is not None:
             count = unsflow_blade.config.get_blades_number()[unsflow_blade.iblade]
@@ -208,12 +227,13 @@ class BladeFields:
 
 
 def blade_fields(
-    machine, *, row: int = 0, span_nodes: int = SPAN_NODES, chord_nodes: int = CHORD_NODES
+    machine: Machine, *, row: int = 0, span_nodes: int = SPAN_NODES, chord_nodes: int = CHORD_NODES
 ) -> BladeFields:
     """Cut one blade row on a (span, chord) chart and compute its geometric fields.
 
     Span stations are uniform in blade span; chord stations are cosine-clustered towards
     both edges. The camber azimuth at the central node is stored as the anchor.
+    The chart's ``.reconstruct()`` requires ``span_nodes >= 4``.
 
     Parameters
     ----------
@@ -235,13 +255,75 @@ def blade_fields(
     >>> fields.blockage_factor.shape
     (33, 129)
     """
+    blade = _chart_row(machine, row)
+    if any(type(n) is not int or n < 4 for n in (span_nodes, chord_nodes)):
+        raise SettingsError("span_nodes and chord_nodes must be integers of at least 4.")
+    return _build_chart(blade, span_nodes, chord_nodes)
+
+
+def family_blade_fields(
+    machine: Machine,
+    row: int = 0,
+    *,
+    span_nodes: int = SPAN_NODES,
+    chord_nodes: int = CHORD_NODES,
+) -> tuple[BladeFields, ...]:
+    """Compute one geometric BFM chart per blade family on its own metal domain.
+
+    Each chart's ``.reconstruct()`` requires ``span_nodes >= 4``.
+
+    Parameters
+    ----------
+    machine : Machine
+        Machine geometry in metres.
+    row : int, optional
+        Zero-based row index.
+    span_nodes, chord_nodes : int, optional
+        Number of chart stations. Use at least three span and four chord nodes.
+
+    Returns
+    -------
+    tuple of BladeFields
+        Main family followed by secondary families, in ``row.blade_families`` order.
+        Chart positions are in metres and azimuths are in radians.
+
+    Examples
+    --------
+    >>> from paraturbo.cases import load
+    >>> chart, = family_blade_fields(load("rotor67"), span_nodes=5, chord_nodes=9)
+    >>> chart.blockage_factor.shape, chart.family_counts
+    ((5, 9), (22,))
+    """
+    blade = _chart_row(machine, row)
+    if type(span_nodes) is not int or span_nodes < 3:
+        raise SettingsError("Supply at least three integer span_nodes.")
+    if type(chord_nodes) is not int or chord_nodes < 4:
+        raise SettingsError("Supply at least four integer chord_nodes.")
+    if not blade.splitters:
+        if span_nodes == 3:
+            return (_build_chart(blade, span_nodes, chord_nodes),)
+        return (blade_fields(machine, row=row, span_nodes=span_nodes, chord_nodes=chord_nodes),)
+
+    return tuple(
+        _build_chart(
+            replace(blade, splitters=(), surface=family.surface, blade_count=family.blade_count,
+                    span_limits=family.span_limits, walls=family.walls, phase_rad=family.phase_rad,
+                    blade_family=family.name),
+            span_nodes, chord_nodes,
+        )
+        for family in blade.blade_families
+    )
+
+
+def _chart_row(machine: Machine, row: int) -> BladeRow:
     if type(row) is not int or not 0 <= row < len(machine.rows):
         raise SettingsError(
             f"Case {machine.name} has {len(machine.rows)} blade rows; got row={row!r}."
         )
-    if any(type(n) is not int or n < 4 for n in (span_nodes, chord_nodes)):
-        raise SettingsError("span_nodes and chord_nodes must be integers of at least 4.")
-    blade = machine.rows[row]
+    return machine.rows[row]
+
+
+def _build_chart(blade: BladeRow, span_nodes: int, chord_nodes: int) -> BladeFields:
     eta = np.linspace(0, 1, span_nodes)
     chi = 0.5 * (1 - np.cos(np.linspace(0, np.pi, chord_nodes)))
     field, _ = forward(blade, eta, chi)
@@ -263,6 +345,8 @@ def blade_fields(
         row_id=blade.row_id,
         row_name=blade.name,
         edge_signature=_edge_signature(blade),
+        family_counts=field.family_counts,
+        family_widths_rad=field.family_widths,
     )
 
 

@@ -5,15 +5,21 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
+from paraturbo.design.builder import modify
 from paraturbo.design.bumps import BSplineBump, BumpModifier
 from paraturbo.design.conventions import flow_to_machine, machine_to_flow
 from paraturbo.design.ffd import FFDModifier
 from paraturbo.design.modify import (
+    _LAWS,
     BladeModifier,
     CompositeModifier,
     EngineeringModifier,
     Modification,
+    _CamberSplit,
+    _chord_window,
+    _ring,
     _self_intersects,
+    law_basis,
 )
 from paraturbo.design.spanlaw import SpanLaw
 from paraturbo.errors import GeometryError, SettingsError
@@ -70,6 +76,251 @@ def test_zero_returns_new_machine_and_exact_metal():
     assert modified.rows[1] is baseline.rows[1]
     for eta in [0.0, 0.19, 0.5, 1.0]:
         assert_array_equal(_section(modified, eta), _section(baseline, eta))
+
+
+@pytest.mark.parametrize("count", range(1, 7))
+def test_span_law_control_basis(count):
+    values = np.linspace(-0.41, 0.53, count)**3
+    span = np.linspace(0, 1, 53)
+    for settings in (dict(cluster=0.65), dict(knots=(0.28, 0.73)[:max(0, count - 4)])):
+        law = SpanLaw(values, interval=(0.16, 0.83), **settings)
+        basis = law_basis(law, span)
+        assert basis.shape == (len(span), count)
+        assert_allclose(basis @ values, law(span), atol=1e-16, rtol=0)
+        assert_allclose(basis.sum(axis=-1), 1, atol=5e-16, rtol=0)
+
+
+@pytest.mark.parametrize("scale", [0.0, 1.0])
+def test_all_engineering_law_columns_against_centered_difference(scale):
+    machine = _machine()
+    values = scale * np.array([
+        0.004, -0.005, 0.032, 0.019, -0.027, 0.12, 0.09, -0.07, 0.035,
+        0.014, 0.08, 0.0006, 0.10, 0.006, -0.003,
+    ])
+    mod = Modification(
+        **dict(zip(_LAWS, map(SpanLaw.constant, values), strict=True)),
+        suction_thickness_mode="conformal", edge_preserve_stagger=True,
+    )
+    analytic = mod.surface_jacobian(machine, laws=_LAWS)
+    if scale:
+        assert_array_equal(analytic, mod.surface_jacobian(machine))
+    else:
+        assert mod.surface_jacobian(machine).shape == (analytic.shape[0], 0)
+
+    def evaluate(name, value):
+        changed = replace(mod, **{name: SpanLaw.constant(value)})
+        return np.stack(tuple(changed.sample_surface(machine).values())).ravel()
+
+    h = 2e-6
+    for i, (name, value) in enumerate(zip(_LAWS, values, strict=True)):
+        fd = (evaluate(name, value + h) - evaluate(name, value - h)) / (2 * h)
+        assert_allclose(analytic[:, i], fd, rtol=4e-6, atol=7e-10, err_msg=name)
+
+
+def _conformal_samples(machine, modifier):
+    return {
+        side: np.column_stack((xyz[:, 2] / np.hypot(xyz[:, 0], xyz[:, 1]),
+                               np.arctan2(xyz[:, 1], xyz[:, 0])))
+        for side, grid in modifier.sample_surface(machine).items() for xyz in (grid[len(grid)//2],)
+    }
+
+
+@pytest.mark.parametrize(("name", "extent", "end"), [
+    ("le_thickness", 0.15, 0), ("te_thickness", 0.24, 1),
+])
+def test_local_edge_thickness_matches_additive_normal_scale(name, extent, end):
+    machine = _machine()
+    before = _conformal_samples(machine, Modification())
+    split = _CamberSplit(_ring(before))
+    modifier = Modification(thickness_scale=SpanLaw.constant(0.05), **{
+        name: SpanLaw.constant(0.19), f"{name}_extent": extent,
+    })
+    after = _conformal_samples(machine, modifier)
+    global_only = _conformal_samples(machine, Modification(thickness_scale=modifier.thickness_scale))
+    for side, points in before.items():
+        x = (points[:, 0] - split.origin[0]) / split.length
+        inward = abs(x - end)
+        u = np.clip(1 - inward / extent, 0, 1)
+        factor = 0.05 + 0.19 * u**3 * (10 - 15*u + 6*u**2)
+        _, offsets = split.decompose(points)
+        assert_allclose(after[side] - points, factor[:, None] * offsets, atol=2e-15, rtol=0)
+        assert_array_equal(after[side][inward > extent], global_only[side][inward > extent])
+
+
+def test_asymmetric_camber_bump_preserves_matched_thickness_and_endpoints():
+    machine = _machine()
+    before = _conformal_samples(machine, Modification())
+    law = SpanLaw.constant(0.005)
+    after = _conformal_samples(machine, Modification(camber_bump=law, camber_center=0.23,
+                                                      camber_width=0.85))
+    split = _CamberSplit(_ring(before))
+    x = machine.rows[0].surface.chord
+    w = _chord_window(x, 0.23, 0.85)
+    slope = split.chord_slope
+    expected = (split.length * float(law(0.5)) * w / np.hypot(1, slope))[:, None] * [-slope, 1]
+    for side, xyz in after.items():
+        assert_array_equal(xyz[[0, -1]], before[side][[0, -1]])
+        assert_allclose(xyz - before[side], expected, atol=2e-15, rtol=0)
+    assert_allclose(after["suction"] - after["pressure"],
+                    before["suction"] - before["pressure"], atol=2e-15, rtol=0)
+    samples = np.array([0, 1e-4, 0.23 - 1e-4, 0.23, 0.23 + 1e-4, 0.655, 1])
+    values = _chord_window(samples, 0.23, 0.85)
+    assert_allclose(values[[0, 3, 5, 6]], [0, 1, 0, 0], atol=1e-15, rtol=0)
+    assert values[1] < 1e-8 and (1 - values[[2, 4]] < 1e-8).all()
+
+
+@pytest.mark.parametrize("te_type", ["round", "sharp"])
+def test_te_wedge_formula_pins_edge_and_matches_outward_normal(te_type):
+    machine = _machine()
+    blade = machine.rows[0]
+    x = blade.surface.chord
+    if te_type == "sharp":
+        samples = {}
+        for side, xyz in blade.surface.samples.items():
+            theta = 0.045 * x + (1 if side == "suction" else -1) * 0.02*np.sqrt(x)*(1 - x)
+            r = np.hypot(xyz[..., 0], xyz[..., 1])
+            samples[side] = np.stack((r * np.cos(theta), r * np.sin(theta), xyz[..., 2]), axis=-1)
+        surface = BladeSurface.from_samples(blade.surface.span, x, samples, te_type=te_type)
+        machine = replace(machine, rows=(replace(blade, surface=surface),))
+    extent, angle = 0.25, 0.08
+    mod = Modification(te_wedge=SpanLaw.constant(angle), te_wedge_extent=extent)
+    before = _conformal_samples(machine, Modification())
+    after = _conformal_samples(machine, mod)
+    split = _CamberSplit(_ring(before))
+    u = np.clip((1 - x) / extent, 0, 1)
+    magnitude = split.length * extent * np.tan(angle / 2) * u * (1 - u)**3
+    for side, points in before.items():
+        outward = (1 if side == "suction" else -1) * split.normal(x)
+        assert_allclose(after[side] - points, magnitude[:, None] * outward, atol=2e-15, rtol=0)
+        assert_array_equal(after[side][(x < 0.75) | (x == 1)], points[(x < 0.75) | (x == 1)])
+    assert magnitude[-2] / (split.length * (1 - x[-2])) == pytest.approx(np.tan(angle / 2),
+                                                                        rel=2e-4)
+
+
+@pytest.mark.parametrize("value", [-0.10, 0.10])
+def test_thickness_shift_moves_measured_peak_and_pins_edges(value):
+    machine = _machine()
+    before = _conformal_samples(machine, Modification())
+    mod = Modification(thickness_shift=SpanLaw.constant(value))
+    after = _conformal_samples(machine, mod)
+    x = np.linspace(0.15, 0.85, 701)
+    peak = [x[np.argmax(_CamberSplit(_ring(side)).thickness(x))] for side in (before, after)]
+    assert np.sign(peak[1] - peak[0]) == np.sign(value)
+    assert abs(peak[1] - peak[0]) > 0.07
+    for delta in mod.displacement(machine).values():
+        assert_array_equal(delta[:, [0, -1]], 0)
+
+
+@pytest.mark.parametrize("side", ["pressure", "suction"])
+@pytest.mark.parametrize("mode", ["fraction", "conformal"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_named_side_thickness_respects_actual_orientation(side, mode, reverse):
+    machine = _machine()
+    blade = machine.rows[0]
+    if reverse:
+        pressure, suction = blade.surface.samples.values()
+        surface = BladeSurface.from_samples(blade.surface.span, blade.surface.chord,
+                                            {"pressure": suction, "suction": pressure})
+        machine = replace(machine, rows=(replace(blade, surface=surface),))
+    value = 0.16 if mode == "fraction" else 0.003
+    mod = Modification(**{f"{side}_thickness": SpanLaw.constant(value),
+                          f"{side}_thickness_mode": mode,
+                          f"{side}_center": 0.375, f"{side}_width": 0.3})
+    opposite = "pressure" if side == "suction" else "suction"
+    delta = mod.displacement(machine)
+    assert_array_equal(delta[opposite], 0)
+    u = blade.surface.chord
+    assert_array_equal(delta[side][:, (u < 0.225) | (u > 0.525)], 0)
+    old = _conformal_samples(machine, Modification())
+    moved = _conformal_samples(machine, mod)
+    i = np.argmin(abs(u - 0.375))
+    assert ((moved[side][i] - old[side][i]) @ (old[side][i] - old[opposite][i])) > 0
+    if mode == "fraction":
+        full = Modification(**{f"{side}_thickness": SpanLaw.constant(value)})
+        assert np.linalg.norm(full.displacement(machine)[side][:, len(u)//4]) > 0
+
+
+def test_affine_edge_shifts_and_stagger_preservation():
+    machine = _machine()
+    constant = SpanLaw.constant
+    rigid = Modification(sweep=constant(0.007))
+    equal = Modification(le_shift=constant(0.007), te_shift=constant(0.007))
+    for side, delta in rigid.displacement(machine).items():
+        assert_array_equal(delta, equal.displacement(machine)[side])
+    before = _conformal_samples(machine, Modification())
+    for preserve in (False, True):
+        mod = Modification(le_shift=constant(-0.006), te_shift=constant(0.009),
+                           sweep=constant(0.005), edge_preserve_stagger=preserve)
+        moved = _conformal_samples(machine, mod)
+        x = machine.rows[0].surface.chord
+        edge = -0.006 + 0.015 * x
+        for side, original in before.items():
+            slope = np.diff(original[[0, -1]], axis=0)[0]
+            expected = np.column_stack((edge + 0.005, edge * (slope[1] / slope[0]) * preserve))
+            assert_allclose(moved[side] - original, expected, atol=2e-15, rtol=0)
+
+
+@pytest.mark.parametrize("end", [0, 1])
+@pytest.mark.parametrize("mode", ["stretch", "sweep"])
+def test_zr_curve_targets_edge_and_sweep_translates_other_edge(end, mode):
+    machine = _machine()
+    row = machine.rows[0]
+    etas = np.linspace(0, 1, 9)
+    edge = ("le", "te")[end]
+    z = (0.04, 0.16)[end] + 0.0003 + 0.0002 * etas
+    points = np.column_stack((z, row.radius(z, etas)))
+    builder = getattr(modify(machine), f"{edge}_curve")(points, mode=mode)
+    moved = builder.build(check=False).rows[0]
+    assert_allclose(span_cut(moved, "suction", end, etas)[0][:, 2], z, atol=1e-12, rtol=0)
+    other = span_cut(moved, "suction", 1 - end, etas)[0][:, 2]
+    other_z = (0.16, 0.04)[end]
+    expected = other_z + (0.0003 + 0.0002 * etas if mode == "sweep" else 0)
+    assert_allclose(other, expected, atol=1e-12, rtol=0)
+
+
+def test_ordered_edge_and_shape_stages_retrim_tapered_clearance():
+    machine = _machine(taper=True)
+    root = modify(machine)
+    edge_stage = root.le_sweep(0.2, "mm").te_sweep(-0.15, "mm")
+    intermediate = edge_stage.build(check=False)
+    expected = modify(intermediate).camber_bump(0.001).build(check=False)
+    moved = edge_stage.stage().camber_bump(0.001).build(check=False)
+    for side in ("pressure", "suction"):
+        assert_array_equal(moved.rows[0].surface.samples[side], expected.rows[0].surface.samples[side])
+    edges = span_cut(moved.rows[0], "suction", [0, 1], 1)[0]
+    clearance = machine.shroud(edges[:, 2]) - np.hypot(edges[:, 0], edges[:, 1])
+    assert_allclose(clearance, [0.002, 0.003], atol=2e-12, rtol=0)
+
+
+def test_new_kernel_settings_and_legacy_serialization():
+    for bad in ({"le_thickness_extent": 0}, {"te_thickness_extent": 0.51},
+                {"te_wedge_extent": np.nan}, {"camber_center": 0.05}, {"camber_width": 0.05},
+                {"pressure_center": 1.0}, {"suction_width": 1.01},
+                {"suction_thickness_mode": "metres"}, {"edge_preserve_stagger": 1},
+                {"te_wedge": SpanLaw.constant(np.pi / 2)},
+                {"thickness_shift": SpanLaw.constant(-0.201)},
+                {"thickness_shift": SpanLaw((0.0, 0.5, 0.0))}):
+        with pytest.raises(SettingsError):
+            Modification(**bad)
+    with pytest.raises(GeometryError, match="factor must be positive"):
+        Modification(thickness_scale=SpanLaw.constant(-0.4), le_thickness=SpanLaw.constant(-0.7)
+                     ).displacement(_machine())
+    limit = Modification(thickness_shift=SpanLaw.constant(0.20))
+    assert np.any(limit.displacement(_machine())["suction"])
+    default = Modification()
+    legacy = {k: default.to_dict()[k] for k in (
+        "sweep", "lean", "stagger", "recamber_le", "recamber_te", "thickness_scale",
+        "stacking", "le_extent", "te_extent", "min_thickness_m",
+    )}
+    assert Modification.from_dict(legacy) == default
+    for delta in Modification(camber_center=0.7, edge_preserve_stagger=True).displacement(
+        _machine()
+    ).values():
+        assert_array_equal(delta, 0)
+    mod = Modification(te_wedge=SpanLaw.constant(0.09), le_shift=SpanLaw.linear(0, 0.012),
+                       suction_thickness_mode="conformal", camber_center=0.7, camber_width=0.3,
+                       pressure_thickness=SpanLaw.constant(0.04), edge_preserve_stagger=True)
+    assert Modification.from_dict(json.loads(json.dumps(mod.to_dict()))) == mod
 
 
 @pytest.mark.parametrize(
@@ -228,7 +479,12 @@ def test_rotor37_engineering_rotation_on_extended_material_grid(
             assert_array_equal(a, b)
     assert worst < 1e-13
     record_property("rotation_max_xyz_m", worst)
-    assert op.surface_jacobian(machine) is None
+    tangent = op.surface_jacobian(machine).reshape(2, *original.surface.samples["pressure"].shape)
+    for side, column in zip(("pressure", "suction"), tangent, strict=True):
+        xyz = op.sample_surface(machine)[side]
+        exact = original.rotation * np.stack((-xyz[..., 1], xyz[..., 0],
+                                              np.zeros_like(xyz[..., 2])), axis=-1)
+        assert_allclose(column, exact, atol=2e-14, rtol=0)
 
 
 def test_varying_engineering_laws_on_actual_material_stations():
@@ -292,6 +548,35 @@ def _sloped_machine():
     return replace(base, walls=walls, rows=(replace(blade, surface=surface, walls=trimmed),)), slope
 
 
+def test_ordered_composite_tangent_includes_tapered_feet_and_moving_lattice():
+    machine, _ = _sloped_machine()
+    lattice = np.zeros((2, 2, 2, 2))
+    lattice[..., 0] = np.linspace(-0.001, 0.0015, 8).reshape(2, 2, 2)
+    lattice[..., 1] = np.linspace(0.002, -0.001, 8).reshape(2, 2, 2)
+    bump = BumpModifier([BSplineBump()], [4e-5], target="suction")
+    move = Modification(sweep=SpanLaw.linear(0.002, 0.01))
+
+    def operator(upstream, weight, downstream):
+        return CompositeModifier((upstream, replace(bump, weights=[weight]),
+                                  FFDModifier(downstream)))
+
+    baseline = operator(move, bump.weights[0], lattice)
+    tangent = baseline.surface_jacobian(machine)
+    assert tangent.shape == (2 * machine.rows[0].surface.samples["pressure"].size, 19)
+    h = 6e-7
+    plus = replace(move, sweep=SpanLaw.linear(0.002 + h, 0.01))
+    minus = replace(move, sweep=SpanLaw.linear(0.002 - h, 0.01))
+    test = [
+        (0, operator(plus, bump.weights[0], lattice), operator(minus, bump.weights[0], lattice)),
+        (2, operator(move, bump.weights[0] + h, lattice),
+         operator(move, bump.weights[0] - h, lattice)),
+    ]
+    for column, first, second in test:
+        fd = np.stack(list(first.sample_surface(machine).values()))
+        fd -= np.stack(list(second.sample_surface(machine).values()))
+        assert_allclose(tangent[:, column], fd.ravel() / (2 * h), atol=4e-9, rtol=5e-7)
+
+
 def test_sloped_tapered_engineering_and_composite_gap_and_s2m(record_property):
     m, slope = _sloped_machine()
     move = Modification(sweep=SpanLaw.linear(-0.002, 0.012), stagger=SpanLaw.linear(0, 0.009))
@@ -344,6 +629,11 @@ def test_cut_te_remains_open_after_engineering(oblique):
     assert_allclose(su, span_cut(moved, "cap", 1, 0.5)[0], rtol=0, atol=1e-13)
     assert_allclose(su[2] - pa[2], -0.02 if oblique else 0.0, rtol=0, atol=1e-13)
     assert np.linalg.norm(pa - su) > 0.02
+    wedge = Modification(te_wedge=SpanLaw.constant(0.07), te_wedge_extent=0.25)
+    for side, delta in wedge.displacement(m).items():
+        assert_array_equal(delta[:, [0, -1]], 0)
+        assert np.max(abs(delta[:, -50:-2])) > 1e-7, side
+    assert wedge.apply(m).rows[0].te_type == "cut"
 
 
 def test_composite_order_single_overlay_and_json(monkeypatch):

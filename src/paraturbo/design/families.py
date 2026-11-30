@@ -11,12 +11,14 @@ import numpy as np
 import yaml
 from numpy.typing import NDArray
 
-from paraturbo.errors import GeometryError
+from paraturbo.errors import GeometryError, SettingsError
 from paraturbo.geometry._cuts import span_cut
 from paraturbo.geometry.model import Machine
 
-from .section import SectionFit, camber, fit_section
+from .section import SectionFit, camber, edges, fit_section
 from .section import thickness as widths
+from .section.direct import DualCSTSection
+from .section.fit import _check_width_edge, _direct_family
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -30,8 +32,9 @@ _CAMBERS = (
     camber.MCA,
     camber.CircularArc,
     camber.NACA65Mean,
+    camber.CurvatureSpline,
 )
-_WIDTHS = (widths.BSpline, widths.DCP, widths.CST, widths.DCA, widths.NACA65)
+_WIDTHS = (widths.BSpline, widths.DCP, widths.CST, widths.DCA, widths.NACA65, widths.SmoothPeak)
 _Family = str | type
 
 
@@ -62,20 +65,16 @@ def _target(ps: NDArray, ss: NDArray, span: float, station: int | None) -> _Targ
     r = np.hypot(xyz[:, 0], xyz[:, 1])
     radius = float(r.mean())
     z = xyz[:, 2]
-    if station is not None:
-        # Raw geomTurbo sections use the historical mean-radius cylindrical chart.
-        m, metric = z - z[0], radius
-    else:
-        # A physical cut lies on r(z, eta). Both sides share one meridional
-        # arc-length origin, including any local turnback of a rounded edge.
-        support, idx, inv = np.unique(z, return_inverse=True, return_index=True)
-        length = np.r_[0.0, np.cumsum(np.hypot(np.diff(support), np.diff(r[idx])))]
-        m, metric = length[inv] - length[inv[0]], r
+    # Both sides share one meridional arc-length origin, including any
+    # local turnback of a rounded edge.
+    support, idx, inv = np.unique(z, return_inverse=True, return_index=True)
+    length = np.r_[0.0, np.cumsum(np.hypot(np.diff(support), np.diff(r[idx])))]
+    m = length[inv] - length[inv[0]]
     theta = np.arctan2(xyz[:, 1], xyz[:, 0])
     # Wrap the first sample onto the same branch on both sides even across +/-pi.
     phase = np.angle(np.exp(1j * (theta - theta[0])))
     angle = np.r_[np.unwrap(phase[: len(ps)]), np.unwrap(phase[len(ps) :])]
-    p, s = np.split(np.column_stack((m, metric * angle)), [len(ps)])
+    p, s = np.split(np.column_stack((m, r * angle)), [len(ps)])
     return _Target(
         station, float(span), radius, np.vstack((p, s[::-1])), (p[[0, -1]] + s[[0, -1]]) / 2
     )
@@ -224,13 +223,15 @@ def compare_families(
         mean-radius stations and record their actual fractions. None selects
         all source stations or equally spaced physical cuts at the row's span count.
     families : sequence, optional
-        Camber names/classes or explicit (camber, thickness) pairs. Defaults
-        to all seven built-in camber families.
+        Camber names/classes, explicit (camber, thickness) pairs, or direct
+        section families ("dual_cst", "suction_thickness"). Defaults to all
+        eight camber families.
     thickness : str, type or sequence
         Combine each standalone camber choice with each thickness choice.
+        DualCST uses its own weights and is fitted once per target.
     section_source : {"physical", "source"}
-        Cut the current trimmed metal in (m, r theta), or use provenance
-        polylines in the original cylindrical (z, mean radius times theta) chart.
+        Cut the current trimmed metal, or use provenance polylines.
+        Both use meridional arc length and local radius times relative azimuth.
     iterations, samples, global_start, tolerance, fit_joins
         Controls passed to fit_section for each independent fit.
 
@@ -248,12 +249,43 @@ def compare_families(
     """
     if not isinstance(machine, Machine) or type(row) is not int or not 0 <= row < len(machine.rows):
         raise GeometryError("Supply a Machine and an existing zero-based blade row.")
+    blade = machine.rows[row]
     try:
         eta = None if spans is None else np.asarray(spans, dtype=float)
     except (ValueError, TypeError) as exc:
         raise GeometryError("Supply a sequence of numeric span fractions in [0, 1].") from exc
     if eta is not None and (eta.ndim != 1 or not len(eta) or not np.all((eta >= 0) & (eta <= 1))):
         raise GeometryError("Supply one or more finite span fractions in [0, 1].")
+    choices = _CAMBERS if families is None else families
+    if isinstance(choices, (str, type)):
+        choices = [choices]
+    thicknesses = [thickness] if isinstance(thickness, (str, type)) else thickness
+    pairs = []
+    tail = _resolve(blade.te_type, (edges.Round, edges.Cut, edges.Sharp))
+    for item in choices:
+        if isinstance(item, (tuple, list)):
+            if len(item) != 2:
+                raise GeometryError("Supply explicit family pairs as (camber, thickness).")
+            raw = [item]
+        else:
+            raw = (
+                [(item, None)]
+                if _direct_family(item) is DualCSTSection
+                else [(item, width) for width in thicknesses]
+            )
+        for c, t in raw:
+            direct = _direct_family(c)
+            if direct is DualCSTSection:
+                if t is not None:
+                    raise SettingsError("Choose standalone DualCST; it uses tied CST weights.")
+                pairs.append((direct, None))
+            else:
+                law = _resolve(t, _WIDTHS)
+                _check_width_edge(law, tail)
+                pairs.append((direct or _resolve(c, _CAMBERS), law))
+    if not pairs:
+        raise GeometryError("Choose at least one camber and thickness pair.")
+
     if section_source == "source":
         try:
             source = machine.source_sections(row)
@@ -263,7 +295,6 @@ def compare_families(
             ) from exc
         targets = _source_targets(source, eta)
     elif section_source == "physical":
-        blade = machine.rows[row]
         if eta is None:
             eta = np.linspace(0, 1, len(blade.surface.span))
         u = (1 - np.cos(np.linspace(0, np.pi, 129))) / 2
@@ -274,44 +305,31 @@ def compare_families(
     else:
         raise GeometryError("Choose section_source='physical' or 'source'.")
 
-    choices = _CAMBERS if families is None else families
-    if isinstance(choices, (str, type)):
-        choices = [choices]
-    thicknesses = [thickness] if isinstance(thickness, (str, type)) else thickness
-    pairs = []
-    for item in choices:
-        if isinstance(item, (tuple, list)):
-            if len(item) != 2:
-                raise GeometryError("Supply explicit family pairs as (camber, thickness).")
-            raw = [item]
-        else:
-            raw = [(item, width) for width in thicknesses]
-        pairs.extend((_resolve(c, _CAMBERS), _resolve(t, _WIDTHS)) for c, t in raw)
-    if not pairs:
-        raise GeometryError("Choose at least one camber and thickness pair.")
-
     fits, records = [], []
     for target in targets:
         for c, t in dict.fromkeys(pairs):
             start = perf_counter()
+            camber_name = c.__name__.removesuffix("Section")
+            thickness_name = camber_name if t is None else t.__name__
             fit = fit_section(
                 target.points,
                 c,
-                t,
+                t or widths.BSpline,
                 edge_hints=target.hints,
                 iterations=iterations,
                 samples=samples,
                 global_start=global_start,
                 tolerance=tolerance,
                 fit_joins=fit_joins,
+                te=tail if _direct_family(c) else None,
             )
             record = {
                 "span": target.span,
                 "station": target.station,
                 "radius_m": target.radius,
-                "camber": c.__name__,
-                "thickness": t.__name__,
-                "family": f"{c.__name__}+{t.__name__}",
+                "camber": camber_name,
+                "thickness": thickness_name,
+                "family": camber_name if t is None else f"{camber_name}+{thickness_name}",
                 "status": fit.status,
                 "converged": fit.converged,
                 "cond_j": fit.cond_j,

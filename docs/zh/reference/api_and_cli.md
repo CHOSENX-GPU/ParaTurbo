@@ -31,6 +31,15 @@
 | `pt.sobolev_smooth_surface(xyz, gradient, *, eps1=1.0, eps2=1e-4, input_kind="covector", tie_edges=True)` | 对表面节点梯度或密度场执行弱形式 Helmholtz 光顺 |
 | `pt.blade_fields(machine, *, row=0, span_nodes=33, chord_nodes=129)` / `pt.reconstruct(z, r, blockage_factor, normal, *, blade_count, span, chord, anchor_index, anchor_theta_rad)` | BFM 几何场正问题提取与逆问题型面重构 |
 
+| `pt.PointSet.embed(dv, xyz, ...)` | 将以米为单位的外部 CFD 表面节点嵌入基线叶片材料网格 |
+| `pt.surface_jvp(dv, v, ...)` / `pt.surface_vjp(dv, g, ...)` | 在归一化设计坐标中执行无矩阵曲面切向传播与拉回。VJP 支持批量载荷。 |
+| `pt.design.randomized_svd(A, n_modes, ...)` / `pt.ModalBasis.from_machines(...)` / `pt.ModalBasis.from_jacobian(...)` | 随机低秩 SVD 与面积或 Sobolev 加权降阶 |
+| `pt.active_subspace(gradients, ...)` | 从单保真、多保真或多目标梯度估计主动设计方向 |
+| `pt.add_splitter(machine, ...)` / `pt.split_to_tandem(machine, ...)` / `pt.assemble_tandem_row(machine, front_surface, aft_surface, ...)` | 构造分流叶排或串列叶排，也可从独立的前后叶面装配 |
+| `pt.equivalent_solidity(row, span_stations)` / `pt.chord_coverage_ratio(row, span_stations)` | 在指定叶高计算多元叶排的等效稠度与子午弦长覆盖率 |
+| `pt.family_blade_fields(machine, ...)` | 逐叶族提取几何 BFM 场，供 `pt.fields.sample_on_mesh` 采样 |
+| `pt.bfm_jacobian(dv, mesh=None, ...)` | 在固定或重新生成的 S2m 网格上对 BFM 几何场求导，返回支持 JVP 和 VJP 的 `BFMJacobianResult`。 |
+
 ---
 
 ## 3. 各子包核心符号
@@ -46,6 +55,7 @@
 - **敏度与实验设计**：`DesignVector`、`ModalBasis`、`DOEResult`、`JacobianResult`、`SobolevMetric`、`check_adjoint_consistency`。
 
 ### `paraturbo.grid` 与 `paraturbo.fields`
+- 将 `FlowPathConfig(elliptic_mode="sorenson")` 作为 `flowpath_config` 传给 `pt.grid.s2m`，启用 Sorenson 边界控制 Poisson 光顺。用 `pt.grid.measure_flowpath_quality(mesh).wall_angle_deg` 检查壁面交角。
 - `pt.grid.s2m(case, metal=None, *, axial_nodes=101, span_nodes=41, ...)` 返回带有 `.z`、`.r`、`.interfaces` 和 `.clearance_indices` 的 `MeridionalMesh`。原生环道接受 `axial_counts`、`endwalls`、`flow` 和 `clearances`。旧版入口鼓包选项（`inlet_bulb=True`）返回 `BulbMesh`。
 - 边界层与间隙控制包括 `WallSpacing`（`"yplus"`、`"absolute"`、`"relative"`）、`GapSpacing`（`"two_sided"`、`"wall"`、`"uniform"`）和 `FlowConditions(rho_kg_m3, mu_pa_s, velocity_m_s, length_m)`。
 - 质量评估与 TAM 适配器：`s2m_quality`、`MeshQuality`、`flow_path_tam`。

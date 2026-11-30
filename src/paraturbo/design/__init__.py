@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Parametric blade design."""
 
+from .bfm_sensitivity import BFMJacobianResult, bfm_jacobian
 from .blade import (
     DualCSTBlade,
     ParametricBlade,
@@ -19,6 +20,15 @@ from .ffd import FFDModifier
 from .field_blade import FieldBlade
 from .fit3d import FitResult, StageError, fit
 from .modify import BladeModifier, CompositeModifier, EngineeringModifier, Modification
+from .multi_blade import (
+    add_splitter,
+    assemble_tandem_row,
+    chord_coverage_ratio,
+    equivalent_solidity,
+    split_to_tandem,
+)
+from .pointset import PointSet
+from .reduction import randomized_svd
 from .section import (
     CurvatureSpline,
     Deviation,
@@ -38,11 +48,16 @@ from .sensitivity import (
     jacobian,
     sobolev_metric,
     sobolev_smooth_surface,
+    surface_jvp,
+    surface_vjp,
 )
 from .spanlaw import SpanLaw
+from .subspace import ActiveSubspaceResult, active_subspace
 from .vector import DesignVector, DOEResult, ModalBasis
 
 __all__ = [
+    "ActiveSubspaceResult",
+    "BFMJacobianResult",
     "BSplineBump",
     "BladeModifier",
     "BumpModifier",
@@ -70,6 +85,7 @@ __all__ = [
     "Modifier",
     "ParametricBlade",
     "ParametricModel",
+    "PointSet",
     "RowGap",
     "RowLayout",
     "Section",
@@ -84,15 +100,25 @@ __all__ = [
     "SuctionThicknessBlade",
     "SuctionThicknessSection",
     "WallCurve",
+    "active_subspace",
+    "add_splitter",
+    "assemble_tandem_row",
+    "bfm_jacobian",
     "check",
     "check_adjoint_consistency",
+    "chord_coverage_ratio",
     "compare_families",
+    "equivalent_solidity",
     "fit",
     "fit_section",
     "flow_to_machine",
     "jacobian",
     "machine_to_flow",
+    "randomized_svd",
     "rotation_sign",
     "sobolev_metric",
     "sobolev_smooth_surface",
+    "split_to_tandem",
+    "surface_jvp",
+    "surface_vjp",
 ]

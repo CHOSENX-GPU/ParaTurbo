@@ -213,6 +213,47 @@ class DCA(Thickness):
 
 
 @dataclass(frozen=True)
+class SmoothPeak(Thickness):
+    """Strictly concave half-thickness from two cubics with a C² peak.
+
+    Parameters
+    ----------
+    t_max, t_in, t_out : Scalar
+        Full thicknesses at the peak, inlet and outlet, divided by chord (m/m).
+    x_tmax : Scalar
+        Fraction of camber arc length to the stationary peak.
+
+    Examples
+    --------
+    >>> bool(np.allclose(SmoothPeak()([0, .4, 1]), [0, .05, 0]))
+    True
+    """
+
+    t_max: Scalar = 0.10
+    x_tmax: Scalar = 0.40
+    t_in: Scalar = 0.0
+    t_out: Scalar = 0.0
+
+    def __post_init__(self) -> None:
+        """Validate the peak location and chord-normalized thicknesses."""
+        interval(self.x_tmax, 0.0, 1.0, "Thickness peak position")
+        _edges(self.t_max, self.t_in, self.t_out)
+
+    @cached_property
+    def _coefficients(self) -> tuple[Scalar, Scalar, Scalar]:
+        h, j = self.x_tmax, 1 - self.x_tmax
+        a, b = (self.t_in - self.t_max) / 2, (self.t_out - self.t_max) / 2
+        ca, cb = -3 * a / h**2, -3 * b / j**2
+        q = -0.5 * ca * cb / np.sqrt(ca * ca + cb * cb)
+        return q, (q * h * h - a) / h**3, (b - q * j * j) / j**3
+
+    def _evaluate(self, s: NDArray) -> NDArray:
+        d = s - self.x_tmax
+        q, ra, rb = self._coefficients
+        return self.t_max / 2 + d * d * (q + d * np.where(d.real <= 0, ra, rb))
+
+
+@dataclass(frozen=True)
 class BSpline(Thickness):
     """Monotone B-spline branches on either side of the thickness maximum.
 

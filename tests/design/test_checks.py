@@ -129,7 +129,7 @@ def test_analytic_periodic_throat_rotations_and_turbine(reverse, phase):
     pitch = 2 * np.pi * (0.2 + 0.1 * report.metrics["span_fraction"]) / 48
     exact = pitch * np.cos(0.48) - 0.002
     assert_allclose(report.metrics["throat_m"], exact, atol=2e-8, rtol=0)
-    assert_allclose(report.margins["throat_m"], min(exact) - CheckLimits().min_throat_m, atol=2e-8)
+    assert_allclose(report.margins["throat_m"], min(exact) - report.limits.min_throat_m, atol=2e-8)
     assert_allclose(report.metrics["min_thickness_m"], 0.002, atol=5e-10)
     assert_allclose(report.metrics["le_radius_m"], 0.001, rtol=3e-3)
 
@@ -286,9 +286,15 @@ def test_collapsed_and_inverted_passages():
     m = plate()
     for casing in (m.hub, Wall([[-0.12, 0.19], [0.18, 0.19]])):
         row = replace(m.rows[0], walls={"hub": m.hub, "shroud": casing})
-        report = check(replace(m, rows=(row,)))
+        invalid = replace(m, rows=(row,))
+        report = check(invalid)
         assert not report.valid and report.margins["min_clearance_m"] <= 0
         assert "min_clearance_m" in report.failed
+        key = "le_curvature_slope_jump"
+        assert np.isnan(report.metrics[key]).all() and key not in report.margins
+        advisory = check(invalid, limits={"max_le_curvature_slope_jump": 0.0})
+        assert np.isnan(advisory.margins[key])
+        assert advisory.failed == report.failed and advisory.warnings == report.warnings
 
 
 def test_signed_margins_directional_derivatives():
@@ -324,6 +330,59 @@ def test_material_span_fold_between_physical_section_stations():
         if amplitude == 0.09:
             assert "spanwise_progression" in report.failed
             assert report.margins["spanwise_progression"] < -1.0
+            assert report.limits.min_throat_m > 0.0
+            assert np.isnan(report.metrics["le_curvature_slope_jump"]).all()
+
+
+def test_relative_length_floors_and_explicit_overrides_across_scales():
+    fields = {
+        "min_thickness_m": "min_thickness_m",
+        "le_radius_m": "min_le_radius_m",
+        "te_radius_m": "min_te_radius_m",
+        "throat_m": "min_throat_m",
+    }
+    normalized = []
+    for chord in (0.01, 0.3):
+        z = chord * np.array([-3.0, 4.0])
+        duct = Machine(
+            "scaled",
+            {
+                "hub": Wall(np.c_[z, np.full(2, 6 * chord)]),
+                "shroud": Wall(np.c_[z, np.full(2, 9 * chord)]),
+            },
+            (),
+        )
+        blade = ParametricBlade(chord=chord, blade_count=22).build(duct, n_span=5)
+        report = check(blade, limits=MID)
+        assert report.valid
+        ref = report.metrics["chord_m"].min()
+        for metric, name in fields.items():
+            floor = getattr(report.limits, name)
+            assert floor == 1e-5 * ref
+            assert report.margins[metric] == report.metrics[metric].min() - floor
+        normalized.append([report.margins[key] / chord for key in fields])
+        explicit = check(blade, limits={**MID, "min_throat_m": 0.0, "min_le_radius_m": 2e-4})
+        assert explicit.limits.min_throat_m == 0.0
+        assert explicit.limits.min_le_radius_m == 2e-4
+        assert explicit.margins["le_radius_m"] == explicit.metrics["le_radius_m"].min() - 2e-4
+    assert_allclose(normalized[0], normalized[1], rtol=2e-6, atol=1e-9)
+
+
+def test_relative_length_floors_resolve_on_a_closed_channel():
+    machine = plate()
+    report = check(
+        replace(machine, walls={"hub": machine.hub, "shroud": machine.hub}),
+        limits={"min_throat_m": 0.0},
+    )
+    assert not report.valid
+    assert report.failed == ("min_clearance_m",)
+    assert report.limits.min_throat_m == 0.0
+    assert (
+        report.limits.min_thickness_m
+        == report.limits.min_le_radius_m
+        == report.limits.min_te_radius_m
+        > 0.0
+    )
 
 
 @pytest.mark.parametrize(("end", "index", "sign"), [("tip", -1, 1), ("hub", 0, -1)])

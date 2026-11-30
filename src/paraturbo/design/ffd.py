@@ -54,11 +54,14 @@ def _greville(n: int) -> NDArray:
     return np.array([knots[i + 1 : i + degree + 1].mean() for i in range(n)])
 
 
-def _basis(points: NDArray, shape: _Shape) -> csr_array:
-    factors = [
-        BSpline.design_matrix(np.clip(x, 0, 1), *_knots(n))
-        for x, n in zip(points.T, shape, strict=True)
-    ]
+def _basis(points: NDArray, shape: _Shape, derivative: int | None = None) -> csr_array:
+    factors = []
+    for axis, (x, n) in enumerate(zip(points.T, shape, strict=True)):
+        knots, degree = _knots(n)
+        if axis == derivative:
+            knots, degree = knots[1:-1], degree - 1
+        factors.append(BSpline.design_matrix(np.clip(x, 0, 1), knots, degree))
+    shape = tuple(f.shape[1] for f in factors)
     # Each axis contributes at most four local basis functions at one point.
     # The memory for a deformation therefore scales with sampled surface size
     # even when the user increases the control lattice resolution.
@@ -90,7 +93,46 @@ class _Lattice:
         self.widths = np.ptp(xyz, axis=0)
         if np.any(self.widths <= 0):
             raise GeometryError("The blade needs finite extent in mprime, span and theta.")
-        self.basis = _basis((xyz - self.origin) / self.widths, shape)
+        self.normalized = (xyz - self.origin) / self.widths
+        self.basis = _basis(self.normalized, shape)
+
+    def _input_increments(self, control, state):
+        xyz = self.coords.reshape(-1, 3)
+        dims = np.arange(3)
+        coords_p = self.chart.coordinate_tangent(state)
+        lo = coords_p[np.argmin(xyz, axis=0), dims]
+        hi = coords_p[np.argmax(xyz, axis=0), dims]
+        normalized_p = (
+            coords_p - lo - self.normalized[..., None] * (hi - lo)
+        ) / self.widths[:, None]
+        result = np.zeros((len(xyz), 2, coords_p.shape[-1]))
+        valid_cols = np.ones(coords_p.shape[-1], dtype=bool)
+        shape = control.shape[:3]
+        for axis, n in enumerate(shape):
+            knots, degree = _knots(n)
+            width = knots[degree + 1 : -1] - knots[1 : -degree - 1]
+            reshape = [1] * control.ndim
+            reshape[axis] = -1
+            derivative_net = np.diff(control, axis=axis) * (degree / width).reshape(reshape)
+            local = _basis(self.normalized, shape, derivative=axis) @ derivative_net.reshape(-1, 2)
+            result += local[..., None] * normalized_p[:, axis, None, :]
+            tol = 1e-12 * max(self.widths[axis], 1e-15)
+            values = xyz[:, axis]
+            velocities = coords_p[:, axis]
+            tol_vel = 1e-12 * np.maximum(np.max(np.abs(velocities), axis=0), 1.0)
+            station = self.normalized[:, axis]
+            # An extremum matters only where moving that face changes the
+            # evaluated deformation through the lattice normalization.
+            derivative_tol = 1e-12 * np.max(np.abs(derivative_net))
+            for mask, influence in (
+                (values <= values.min() + tol, 1 - station),
+                (values >= values.max() - tol, station),
+            ):
+                if np.count_nonzero(mask) > 1 and np.any(
+                    np.abs(local * influence[:, None]) > derivative_tol
+                ):
+                    valid_cols &= np.ptp(velocities[mask], axis=0) <= tol_vel
+        return result, valid_cols
 
     def _sides(self, values: NDArray) -> dict[str, NDArray]:
         data = values.reshape(2, *self.skin_shape, *values.shape[1:])
@@ -129,6 +171,25 @@ class _Lattice:
         return self.chart.jacobian(
             dq, dt, self._sides(self.basis @ p[:, 0]), self._sides(self.basis @ p[:, 1])
         )
+
+    def step(self, control, response, incoming):
+        dq, dt = self.increments(control)
+        p = response.reshape(self.basis.shape[1], 2, response.shape[1])
+        qp, tp = self.basis @ p[:, 0], self.basis @ p[:, 1]
+        valid_cols = np.ones(response.shape[1], dtype=bool)
+        if np.any(incoming) and np.any(control):
+            state = self.chart.input_tangent(incoming)
+            local, valid_cols = self._input_increments(control, state)
+            qp += local[:, 0]
+            tp += local[:, 1]
+            carry = 0
+        else:
+            state = None
+            carry = incoming
+        delta = self.chart.deform(dq, dt)
+        jac = self.chart.jacobian(dq, dt, self._sides(qp), self._sides(tp), state) + carry
+        jac[:, ~valid_cols] = np.nan
+        return delta, jac
 
     def edge_nullspace(self) -> NDArray:
         nspan, nchord = self.skin_shape
@@ -279,6 +340,10 @@ class FFDModifier(_SampleModifier):
             return {side: np.zeros_like(samples[side]) for side in SIDES}
         lattice = _Lattice(machine, row, samples, self.control_lattice.shape[:3])
         return lattice.chart.deform(*lattice.increments(self.control_lattice))
+
+    def _step_jacobian(self, machine, row, samples, incoming, response):
+        lattice = _Lattice(machine, row, samples, self.control_lattice.shape[:3])
+        return lattice.step(self.control_lattice, response, incoming)
 
     def surface_jacobian(self, machine: Machine, *, row: int = 0) -> NDArray:
         """Differentiate sampled XYZ (m) with respect to controls or DMFFD target XYZ.

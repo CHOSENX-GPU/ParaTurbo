@@ -17,10 +17,12 @@
 `ParaTurbo` 是一个基于 MIT 协议的 Python 开源库，面向轴流压气机、风扇与涡轮叶片的几何前处理。库中实现了二维/三维参数化叶型构建与逆向拟合、`Baseline + ΔSurface` 表面叠加改型、含边界层与叶尖/轮毂间隙的原生子午 `S2m` 网格生成、体-力模型（`BFM`）几何场提取与重构，以及面向优化的 DOE 与敏度计算。运行时仅依赖 `numpy`、`scipy` 和 `PyYAML`，无需编译 C/Fortran 扩展，可直接导出 `geomTurbo`、`YAML`、`CTurboBFM`、`SU2_BFM`、`VTK` 等格式，并配合 [`TurboAutoMesh`](https://github.com/BUAA-FAEL/TurboAutoMesh) 完成三维通道网格划分。
 
 <p align="center">
-  <img src="assets/hero-banner.svg" alt="ParaTurbo v1.0.0 功能架构" width="100%" />
+  <img src="assets/hero-banner.svg" alt="ParaTurbo 功能架构" width="100%" />
 </p>
 
 ## 主要功能
+
+**v1.1.0 新增功能。** 支持 $G^3$ 边缘过渡、分阶段原型改型、基于 `PointSet` 的外部 CFD 表面嵌入、无矩阵 `surface_jvp`/`surface_vjp`、面积与 Sobolev 加权 POD，以及基于梯度的主动子空间。S2m 新增 Sorenson 光顺和壁面交角诊断。分流叶片与串列叶排支持多叶族 BFM 场提取与采样，并可用 `bfm_jacobian` 将几何场敏度拉回设计空间。
 
 - **多路线叶片参数化（`D-I`、`D-II`、`D-IV`）**：提供保角中弧线与厚度分布放样（`CurvatureSpline`、`MetalAngleSpline`、`CircularArc`、`MCA`、`Parabola`、`DCP`、`SlopeIntegral`、`NACA65Mean`）、上下翼面直接控制（`DualCST`、DLR `SuctionThickness` 含 $\|\kappa_{\text{SS}}\|t < 1$ 几何约束检查），以及由体-力场积分重构叶型的 `FieldBlade`；前缘支持 `Ellipse` 与 $G^2$ `CurvatureContinuous`，尾缘支持 `Round`、`Sharp` 和 `Cut` 平尾缘。
 - **叠加改型框架（`M-I`、`M-II`、`M-III`）**：直接在既有 `BladeSurface` 上叠加位移增量 $\mathbf{X}_{\text{mod}} = \mathbf{X}_{\text{base}} + \Delta\mathbf{X}$（增量取零时还原原叶面），涵盖工程掠/弯/安装角/弯度改型、Hicks–Henne 与 B 样条局部凸包、顺流向 FFD/DMFFD 晶格以及 Gallimore 相对来流视角转换。
@@ -85,7 +87,7 @@ paraturbo export rotor37 --format su2_bfm -o .work/rotor37.table
 
 ## 算例结果预览
 
-运行 `python -X utf8 benchmarks/gallery.py --out benchmarks/output/gallery` 可批处理复现全部 6 个编号算例，或直接打开 [`examples/`](examples/README.md) 下的同步 Notebook。下图给出 Rotor 67 逆向拟合子午偏差分布与 Stage 35 双间隙 `S2m` 网格效果，完整图文结果见 [典型算例与图表结果](docs/zh/gallery/showcase_cases.md)。
+运行 `python -X utf8 benchmarks/gallery.py --out benchmarks/output/gallery` 可批处理复现全部 7 个编号算例，或直接打开 [`examples/`](examples/README.md) 下的同步 Notebook。下图给出 Rotor 67 逆向拟合子午偏差分布与 Stage 35 双间隙 `S2m` 网格效果，图文结果见 [典型算例与图表结果](docs/zh/gallery/showcase_cases.md)。
 
 <p align="center">
   <img src="assets/gallery/01_rotor67_comparison_bfm.png" alt="Rotor 67 子午投影表面偏差、堵塞因子误差与金属角误差" width="96%" />
@@ -102,6 +104,7 @@ paraturbo export rotor37 --format su2_bfm -o .work/rotor37.table
 | [`04_stage35_stator_channel`](examples/04_stage35_stator_channel/04_stage35_stator_channel.ipynb) | Stage 35 | 静子二面角改型叠加轮毂流道 B 样条变形，转/静排保隙跟随与 `(118, 101)` `S2m` 网格 |
 | [`05_new_blade`](examples/05_new_blade/05_new_blade.ipynb) | 正向叶型构建 | D-I（`CurvatureSpline` + $G^2$ 前缘 + `Cut` 尾缘）、D-II（`DualCST`、`SuctionThickness`）与 D-IV `FieldBlade` |
 | [`06_doe_sensitivity`](examples/06_doe_sensitivity/06_doe_sensitivity.ipynb) | Rotor 37 DOE | 100 样本 LHS 采样、3 阶 POD 降阶（保留 `99.971%` 方差）、`pt.jacobian` 伴随核对与 Sobolev 光顺 |
+| [`07_splitter_tandem_and_bfm_adjoint`](examples/07_splitter_tandem_and_bfm_adjoint/) | Rotor 67 多元叶排 | 分流叶片与串列叶排检查、Sorenson 壁面交角、多叶族 BFM 采样和固定网格伴随核对 |
 
 ## 文档目录
 

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -232,8 +232,93 @@ class Wall:
         return Wall(np.vstack((moved[0] - padding[0], moved, moved[-1] + padding[1])))
 
 
+class _TrimmedMetal:
+    surface: BladeSurface
+    walls: Mapping[str, Wall]
+
+    @property
+    def te_type(self) -> TrailingEdge:
+        """Read the edge topology from the fitted surface."""
+        return self.surface.te_type
+
+    @property
+    def hub(self) -> Wall:
+        """Return the gap-trimmed hub wall bounding the metal."""
+        return self.walls["hub"]
+
+    @property
+    def shroud(self) -> Wall:
+        """Return the gap-trimmed shroud wall bounding the metal."""
+        return self.walls["shroud"]
+
+    @property
+    def casing(self) -> Wall:
+        """Return the gap-trimmed casing wall."""
+        return self.shroud
+
+    def radius(self, z: ArrayLike, eta: ArrayLike) -> np.ndarray:
+        """Return the radius in metres at axial position ``z`` (m) and blade span ``eta``.
+
+        ``eta`` is 0 on the trimmed blade root and 1 on the running tip.
+        """
+        eta = np.asarray(eta)
+        return (1 - eta) * self.hub(z) + eta * self.shroud(z)
+
+
 @dataclass(frozen=True, eq=False)
-class BladeRow:
+class BladeFamily(_TrimmedMetal):
+    """Fitted metal and repeat count of one circumferential blade family.
+
+    Attributes
+    ----------
+    name : str
+        Family identifier, unique within the row.
+    blade_count : int
+        Number of blades in the family.
+    surface : BladeSurface
+        Fitted suction and pressure surfaces in Cartesian metres.
+    walls : mapping of str to Wall
+        Gap-trimmed hub and shroud bounding this metal.
+    span_limits : tuple of float
+        Fitted span-parameter bounds for cuts between the trimmed walls.
+    phase_rad : float
+        Family phase in radians.
+
+    Examples
+    --------
+    >>> import paraturbo as pt
+    >>> family, = pt.cases.load("rotor67").rows[0].blade_families
+    >>> family.name, family.blade_count
+    ('main', 22)
+    """
+
+    name: str
+    blade_count: int
+    surface: BladeSurface
+    walls: Mapping[str, Wall]
+    span_limits: tuple[float, float]
+    phase_rad: float = 0.0
+
+    def __post_init__(self) -> None:
+        """Protect the geometry records and validate family settings."""
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise SettingsError("Supply a non-empty blade family name.")
+        if (
+            isinstance(self.blade_count, bool)
+            or not isinstance(self.blade_count, (int, np.integer))
+            or self.blade_count < 1
+        ):
+            raise SettingsError("Supply a positive integer blade_count for the blade family.")
+        if not isinstance(self.phase_rad, (int, float, np.integer, np.floating)) or not np.isfinite(
+            self.phase_rad
+        ):
+            raise SettingsError("Supply a finite blade family phase_rad in radians.")
+        object.__setattr__(self, "walls", _walls(self.walls))
+        object.__setattr__(self, "span_limits", tuple(self.span_limits))
+
+
+@dataclass(frozen=True, eq=False)
+class BladeRow(_TrimmedMetal):
     """One blade row: fitted metal, blade count and the walls that bound the metal.
 
     The walls are the machine endwalls offset inward by the declared clearances, so blade
@@ -256,11 +341,13 @@ class BladeRow:
     tip_gap_m, hub_gap_m : tuple of float or None
         Clearance at the leading and trailing edge in metres, or None without a gap.
     row_id, role, blade_family, periodicity, phase_rad
-        Single-family row identifiers, rotor/stator role, repeat count and phase (rad).
+        Row identifiers, rotor/stator role, main-family repeat count and phase (rad).
         Defaults are the row name, role inferred from rpm, "main", blade_count and zero.
     suction_side_override : {-1, +1}, optional
         Explicit orientation in machine azimuth. The label and geometric diagnostics
         remain available when overridden.
+    splitters : tuple of BladeFamily, optional
+        Additional blade families contributing to row blockage.
 
     Examples
     --------
@@ -285,11 +372,13 @@ class BladeRow:
     periodicity: int | None = None
     phase_rad: float = 0.0
     suction_side_override: Literal[-1, 1] | None = None
+    splitters: tuple[BladeFamily, ...] = ()
 
     def __post_init__(self) -> None:
-        """Resolve single-family defaults and protect the wall and clearance records."""
+        """Resolve row defaults and protect geometry and clearance records."""
         if (
-            not isinstance(self.blade_count, (int, np.integer))
+            isinstance(self.blade_count, bool)
+            or not isinstance(self.blade_count, (int, np.integer))
             or self.blade_count < 1
             or not np.isfinite([self.rpm, self.phase_rad]).all()
         ):
@@ -304,6 +393,13 @@ class BladeRow:
             not isinstance(self.periodicity, (int, np.integer)) or self.periodicity < 1
         ):
             raise SettingsError("Supply a positive integer row periodicity.")
+        splitters = tuple(self.splitters)
+        if any(not isinstance(family, BladeFamily) for family in splitters):
+            raise SettingsError("Supply BladeFamily instances as row splitters.")
+        names = {self.blade_family, *(family.name for family in splitters)}
+        if len(names) != len(splitters) + 1:
+            raise SettingsError("Use distinct names for the main blade family and each splitter.")
+        object.__setattr__(self, "splitters", splitters)
         object.__setattr__(self, "row_id", self.name if self.row_id is None else self.row_id)
         object.__setattr__(self, "role", self.role or ("rotor" if self.rpm else "stator"))
         object.__setattr__(self, "periodicity", self.periodicity or self.blade_count)
@@ -314,19 +410,18 @@ class BladeRow:
                 object.__setattr__(self, key, tuple(value))
 
     @property
-    def te_type(self) -> TrailingEdge:
-        """Read the edge topology from the fitted surface."""
-        return self.surface.te_type
+    def blade_families(self) -> tuple[BladeFamily, ...]:
+        """Return the main blade family followed by the splitters."""
+        main = BladeFamily(
+            self.blade_family, self.blade_count, self.surface, self.walls, self.span_limits,
+            self.phase_rad,
+        )
+        return (main, *self.splitters)
 
     @property
     def rotation(self) -> int:
         """Return the signed sense of rotation about +z, including zero for a stator."""
         return int(np.sign(self.rpm))
-
-    @property
-    def casing(self) -> Wall:
-        """Return the gap-trimmed casing wall."""
-        return self.shroud
 
     @cached_property
     def _orientation(self) -> tuple[int, float]:
@@ -398,33 +493,48 @@ class BladeRow:
             )
         return tuple(notes)
 
-    @property
-    def hub(self) -> Wall:
-        """Return the gap-trimmed hub wall bounding the metal."""
-        return self.walls["hub"]
 
-    @property
-    def shroud(self) -> Wall:
-        """Return the gap-trimmed shroud wall bounding the metal."""
-        return self.walls["shroud"]
-
-    def radius(self, z: ArrayLike, eta: ArrayLike) -> np.ndarray:
-        """Return the radius in metres at axial position ``z`` (m) and blade span ``eta``.
-
-        ``eta`` is 0 on the trimmed blade root and 1 on the running tip.
-        """
-        eta = np.asarray(eta)
-        return (1 - eta) * self.walls["hub"](z) + eta * self.walls["shroud"](z)
+def _fit_trimmed_surface(
+    name: str,
+    suction: Sequence[ArrayLike],
+    pressure: Sequence[ArrayLike],
+    te_type: TrailingEdge,
+    walls: Mapping[str, Wall],
+    extensions: tuple[float, float],
+    hub_gap: tuple[float, float] | None,
+    tip_gap: tuple[float, float] | None,
+) -> tuple[BladeSurface, dict[str, Wall], tuple[float, float]]:
+    surf = BladeSurface(suction, pressure, te_type=te_type)
+    trimmed, limits = {}, []
+    for idx, (wall_name, sign, gap) in enumerate((("hub", 1, hub_gap), ("shroud", -1, tip_gap))):
+        z_edges = surf.evaluate("suction", surf.span[[0, -1][idx]], [0, 1])[:, 2]
+        if surf.te_type == "cut":
+            other = surf.evaluate("pressure", surf.span[[0, -1][idx]], 1)
+            z_edges[-1] = (z_edges[-1] + other[2]) / 2
+        wall = walls[wall_name].offset(gap, z_edges, sign)
+        extension = max(extensions[idx], 0.01)
+        while True:
+            limit = idx - sign * extension
+            sides = [surf.evaluate(side, limit, surf.chord) for side in surf.samples]
+            if all(np.all(sign * (np.hypot(p[:, 0], p[:, 1]) - wall(p[:, 2])) <= 0) for p in sides):
+                break
+            if extension >= 0.30:
+                raise GeometryError(f"{name} does not reach the {wall_name} wall.")
+            extension = min(0.30, max(2 * extension, extension + 0.02))
+        trimmed[wall_name] = wall
+        limits.append(limit)
+    return surf, trimmed, (limits[0], limits[1])
 
 
 def prepare_row(description: Mapping, walls: Mapping[str, Wall]) -> BladeRow:
-    """Fit one row and extend its span parameter until the metal crosses both trimmed walls.
+    """Fit one row and extend its metal until it crosses both gap-trimmed walls.
 
     Parameters
     ----------
     description : dict
         Row record from a reader: ``name``, ``count``, ``suction``, ``pressure``,
-        ``extensions``, ``rpm``, ``tip_gap`` and ``hub_gap``.
+        ``extensions``, ``rpm``, ``tip_gap`` and ``hub_gap``. Optional ``splitters``
+        records require ``name``, ``count``, ``suction`` and ``pressure``.
     walls : dict of str to Wall
         Machine ``"hub"`` and ``"shroud"`` walls.
 
@@ -432,40 +542,38 @@ def prepare_row(description: Mapping, walls: Mapping[str, Wall]) -> BladeRow:
     -------
     BladeRow
     """
-    required = {"suction", "pressure", "name", "count", "tip_gap", "hub_gap", "rpm", "extensions"}
+    geometry_keys = {"suction", "pressure", "name", "count"}
+    required = geometry_keys | {"tip_gap", "hub_gap", "rpm", "extensions"}
     if not required.issubset(description):
         raise GeometryError(f"Supply missing row records: {sorted(required - description.keys())}.")
     walls = _walls(walls)
-    surf = BladeSurface(
-        description["suction"], description["pressure"], te_type=description.get("te_type", "round")
-    )
-    trimmed, limits = {}, []
-    for idx, (name, sign) in enumerate((("hub", 1), ("shroud", -1))):
-        z_edges = surf.evaluate("suction", surf.span[[0, -1][idx]], [0, 1])[:, 2]
-        if surf.te_type == "cut":
-            other = surf.evaluate("pressure", surf.span[[0, -1][idx]], 1)
-            z_edges[-1] = (z_edges[-1] + other[2]) / 2
-        wall = walls[name].offset(description[("hub_gap", "tip_gap")[idx]], z_edges, sign)
-        extension = max(description["extensions"][idx], 0.01)
-        while True:
-            limit = idx - sign * extension
-            sides = [surf.evaluate(side, limit, surf.chord) for side in surf.samples]
-            if all(np.all(sign * (np.hypot(p[:, 0], p[:, 1]) - wall(p[:, 2])) <= 0) for p in sides):
-                break
-            if extension >= 0.30:
-                raise GeometryError(f"{description['name']} does not reach the {name} wall.")
-            extension = min(0.30, max(2 * extension, extension + 0.02))
-        trimmed[name] = wall
-        limits.append(limit)
+
+    def fit(record: Mapping) -> tuple[BladeSurface, dict[str, Wall], tuple[float, float]]:
+        return _fit_trimmed_surface(
+            record["name"], record["suction"], record["pressure"], record.get("te_type", "round"),
+            walls, record.get("extensions", description["extensions"]),
+            record.get("hub_gap", description["hub_gap"]),
+            record.get("tip_gap", description["tip_gap"]),
+        )
+
+    surf, trimmed, limits = fit(description)
+    splitters = []
+    for spec in description.get("splitters", ()):
+        if not isinstance(spec, Mapping) or not geometry_keys.issubset(spec):
+            raise SettingsError("Supply name, count, suction and pressure for each splitter.")
+        splitters.append(
+            BladeFamily(spec["name"], spec["count"], *fit(spec), spec.get("phase_rad", 0.0))
+        )
     return BladeRow(
         description["name"],
         description["count"],
         surf,
         trimmed,
-        tuple(limits),
+        limits,
         description["rpm"],
         description["tip_gap"],
         description["hub_gap"],
+        splitters=tuple(splitters),
         **{
             k: description[k]
             for k in (
@@ -654,6 +762,12 @@ class Machine:
                 displacements=layers[::-1],
             )
 
+        def metal_record(metal: _TrimmedMetal) -> dict:
+            return dict(
+                walls={k: w.points for k, w in metal.walls.items()},
+                surface=surface_record(metal.surface),
+            )
+
         rows = []
         for row in self.rows:
             spec = {
@@ -673,8 +787,18 @@ class Machine:
                     "suction_side_override",
                 )
             }
-            spec["walls"] = {k: w.points for k, w in row.walls.items()}
-            spec["surface"] = surface_record(row.surface)
+            spec.update(metal_record(row))
+            if row.splitters:
+                spec["splitters"] = [
+                    dict(
+                        name=family.name,
+                        blade_count=family.blade_count,
+                        phase_rad=family.phase_rad,
+                        span_limits=family.span_limits,
+                        **metal_record(family),
+                    )
+                    for family in row.splitters
+                ]
             rows.append(spec)
         return _plain(
             dict(
@@ -715,6 +839,18 @@ class Machine:
         """
         from paraturbo.geometry.readers import load
 
+        def restore_metal(spec: Mapping) -> dict:
+            fitted = spec["surface"]
+            surface = BladeSurface.from_samples(
+                fitted["span"], fitted["chord"], fitted["samples"], fitted["te_type"]
+            )
+            for layer in fitted["displacements"]:
+                surface = surface.with_displacement(
+                    layer["delta"], span=layer["span"], chord=layer["chord"]
+                )
+            walls = {k: Wall(v) for k, v in spec["walls"].items()}
+            return {**spec, "surface": surface, "walls": walls}
+
         try:
             with Path(path).open(encoding="utf-8-sig") as stream:
                 data = yaml.load(stream, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
@@ -726,16 +862,11 @@ class Machine:
                 raise ReadError("Supply a paraturbo: 1 machine snapshot with units: m.")
             rows = []
             for spec in data["rows"]:
-                fitted = spec.pop("surface")
-                surface = BladeSurface.from_samples(
-                    fitted["span"], fitted["chord"], fitted["samples"], fitted["te_type"]
+                row = restore_metal(spec)
+                row["splitters"] = tuple(
+                    BladeFamily(**restore_metal(family)) for family in spec.get("splitters", ())
                 )
-                for layer in fitted["displacements"]:
-                    surface = surface.with_displacement(
-                        layer["delta"], span=layer["span"], chord=layer["chord"]
-                    )
-                walls = {k: Wall(v) for k, v in spec.pop("walls").items()}
-                rows.append(BladeRow(surface=surface, walls=walls, **spec))
+                rows.append(BladeRow(**row))
             source = tuple(
                 {k: tuple(np.asarray(a, float) for a in v) for k, v in record.items()}
                 for record in data["source_sections"]

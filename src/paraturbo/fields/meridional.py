@@ -26,10 +26,11 @@ from scipy.interpolate import RegularGridInterpolator
 
 from paraturbo.errors import ExportError, GeometryError, SettingsError
 from paraturbo.fields.chart import BladeFields, _edge_signature
+from paraturbo.fields.forward import combine_blockage
 from paraturbo.geometry._cuts import row_edges
 
 if TYPE_CHECKING:
-    from paraturbo.geometry import Machine
+    from paraturbo.geometry import BladeFamily, BladeRow, Machine
     from paraturbo.grid import MeridionalMesh
 
 
@@ -37,8 +38,8 @@ if TYPE_CHECKING:
 class MeshFields:
     """Blade-row quantities on every node of a meridional mesh.
 
-    All arrays have the mesh shape (streamwise, spanwise); outside the blades the
-    blockage factor is 1 and the other blade quantities are 0.
+    Scalar arrays have the mesh shape (streamwise, spanwise). Outside the
+    blades the blockage factor is 1 and blade quantities are 0.
 
     Attributes
     ----------
@@ -63,6 +64,26 @@ class MeshFields:
         Meridional arc length from the row's leading edge along the streamwise line, m.
     spanwise_length : numpy.ndarray
         Normalised arc length from hub (0) to casing (1) along the spanwise line.
+    clearance_present : numpy.ndarray of bool, optional
+        Nodes in hub and tip gaps between a row's axial interfaces. A resolved
+        strip uses its metal interface index to determine gap membership.
+    wall_distance_hub_m, wall_distance_casing_m : numpy.ndarray, optional
+        Spanwise arc lengths from the respective passage wall in metres.
+    pitch_m : numpy.ndarray, optional
+        Local circumferential pitch in metres, based on mesh radius and row blade count.
+    solidity : numpy.ndarray, optional
+        Meridional distance between leading and trailing edge points divided
+        by local pitch. A mesh line without fitted edge nodes uses the row chart.
+        When families are sampled separately, their local solidities add.
+
+    Examples
+    --------
+    >>> import paraturbo as pt
+    >>> machine = pt.cases.load("rotor67")
+    >>> mesh = pt.grid.s2m(machine, gap_cells=3)
+    >>> sampled = sample_on_mesh(machine, pt.blade_fields(machine), mesh)
+    >>> bool(sampled.clearance_present.any())
+    True
     """
 
     z: np.ndarray
@@ -79,65 +100,83 @@ class MeshFields:
     camber_curvature: np.ndarray
     streamwise_length: np.ndarray
     spanwise_length: np.ndarray
+    clearance_present: np.ndarray | None = None
+    wall_distance_hub_m: np.ndarray | None = None
+    wall_distance_casing_m: np.ndarray | None = None
+    pitch_m: np.ndarray | None = None
+    solidity: np.ndarray | None = None
 
 
-def _filled_normal(normal: np.ndarray) -> np.ndarray:
-    out = normal.copy()
-    for j, step in ((0, 1), (-1, -1)):
-        k = j
-        while np.isnan(out[:, k]).any():
-            k += step
-        out[:, j] = np.where(np.isnan(out[:, j]), out[:, k], out[:, j])
+def _reconstruct_edge_normals(fields: BladeFields) -> np.ndarray:
+    """Extrapolate the two tangent-space slopes over each closed chart edge."""
+    out = fields.normal.copy()
+    step = np.hypot(np.diff(fields.z, axis=1), np.diff(fields.r, axis=1))
+    arc = np.column_stack((np.zeros(len(out)), np.cumsum(step, axis=1)))
+    widths = (fields.r * (fields.theta_upper - fields.theta_lower)).max(axis=1)
+    for k, (s, width) in enumerate(zip(arc, widths, strict=True)):
+        length = s[-1]
+        if length <= 0:
+            continue
+        ok = np.isfinite(out[k]).all(axis=-1) & (out[k, :, 1] > 1e-12)
+        if np.count_nonzero(ok) < 2:
+            continue
+        le_closed, te_closed = not ok[0], not ok[-1]
+        nose = min(0.30 * width, 0.08 * length)
+        fit_span = min(0.15 * length, max(2.0 * nose, 0.06 * length))
+        exclude = ~ok | (le_closed & (s < nose)) | (te_closed & (length - s < nose))
+        for dist, closed in ((s, le_closed), (length - s, te_closed)):
+            if not closed:
+                continue
+            ends = np.flatnonzero((~ok | (dist < nose)) & (dist < 0.5 * length))
+            if not len(ends):
+                continue
+            window = np.flatnonzero(ok & ~exclude & (dist <= nose + fit_span))
+            if len(window) < 4:
+                available = np.flatnonzero(ok & ~exclude)
+                if len(available) < 2:
+                    available = np.flatnonzero(ok)
+                window = available[np.argsort(dist[available])[:6]]
+            degree = 2 if len(window) >= 4 else 1
+            x, target = dist[window] / length, dist[ends] / length
+            normals = out[k, window]
+            tz, tr = (normals[:, (0, 2)] / normals[:, 1, None]).T
+            tz_end = np.polyval(np.polyfit(x, tz, degree), target)
+            tr_end = np.polyval(np.polyfit(x, tr, degree), target)
+            reconstructed = np.stack((tz_end, np.ones_like(tz_end), tr_end), axis=-1)
+            out[k, ends] = reconstructed / np.linalg.norm(reconstructed, axis=-1, keepdims=True)
     return out
 
 
-def _extrapolate_edges(normal, row_index, arc, zone, cut_normal):
-    """Extrapolate the normal into each row's edge zones along the streamwise lines.
-
-    Within about one edge radius of the leading or trailing edge the mean of the two metal
-    azimuths is not the camber surface, so its normal turns around the rounded nose.
-    Nodes whose meridional distance from an edge is below ``zone`` (the local maximum
-    circumferential metal width, m) take the normal extrapolated linearly in meridional
-    distance from the first two nodes outside the zone. unsflow extrapolates the metal
-    angle in the same way.
-    """
-    for j in range(row_index.shape[1]):
-        for k in np.unique(row_index[:, j][row_index[:, j] >= 0]):
-            idx = np.flatnonzero(row_index[:, j] == k)
-            s = arc[idx, j] - arc[idx[0], j]
-            width = zone[idx, j]
-            edge = (s < width) | (s[-1] - s < width)
-            core = np.flatnonzero(~edge)
-            if len(core) < 2:
-                continue
-            extrapolate = edge & ~cut_normal[idx, j]
-            leading = extrapolate & (s < s[-1] / 2)
-            trailing = extrapolate & ~leading
-            for ends, (a, b) in ((np.flatnonzero(leading), core[:2]),
-                                 (np.flatnonzero(trailing), core[-2:][::-1])):
-                na, nb = normal[idx[a], j], normal[idx[b], j]
-                for e in ends:
-                    value = na + (nb - na) * (s[e] - s[a]) / (s[b] - s[a])
-                    normal[idx[e], j] = value / np.linalg.norm(value)
-
-
-def _validate_chart(row, chart):
-    if chart.blade_count != row.blade_count:
+def _validate_chart(row, chart, family=None):
+    metal = row if family is None else family
+    if chart.blade_count != metal.blade_count:
         raise SettingsError(
-            f"{row.name}: expected blade_count={row.blade_count}, got {chart.blade_count} "
+            f"{metal.name}: expected blade_count={metal.blade_count}, got {chart.blade_count} "
             f"from {chart.row_name or 'the supplied chart'}. Recompute fields for this row."
         )
     for label, expected, actual in (
         ("row_id", row.row_id, chart.row_id), ("row_name", row.name, chart.row_name)
     ):
-        if expected is not None and actual is not None and actual != expected:
+        if (expected is not None and actual != expected
+                and (actual is not None or family is not None)):
             raise SettingsError(
                 f"{row.name}: expected {label}={expected!r}, got {actual!r}. "
                 "Supply fields for this row."
             )
-    if chart.edge_signature is not None:
-        target = _edge_signature(row)
-        if (chart.te_type != row.te_type or len(chart.edge_signature) != len(target)
+    family_counts = getattr(chart, "family_counts", None)
+    if family_counts is not None:
+        expected_counts = (family.blade_count,) if family is not None else tuple(
+            f.blade_count for f in row.blade_families
+        )
+        if family_counts != expected_counts:
+            raise SettingsError(
+                f"{row.name}: expected family_counts={expected_counts}, got {family_counts}. "
+                "Recompute fields for this row."
+            )
+    if chart.edge_signature is not None or family is not None:
+        target = _edge_signature(metal)
+        if (chart.te_type != metal.te_type or chart.edge_signature is None
+                or len(chart.edge_signature) != len(target)
                 or not np.allclose(chart.edge_signature, target, atol=1e-8, rtol=0)):
             raise GeometryError(
                 f"{row.name}: LE/TE geometry mismatch. Recompute fields for this row."
@@ -173,7 +212,7 @@ def _matches_edge(z, r, trimmed, walls, span, axial):
     return False
 
 
-def _inside_edge(row, z, eta, candidates, span, axial, side, tol):
+def _inside_edge(row, z, eta, candidates, span, axial, side, tol, boundary_nodes=None):
     """Classify against the fitted envelope, resolving cuts near the boundary."""
     indices = np.nonzero(candidates)
     x, y = z[indices], eta[indices]
@@ -184,6 +223,8 @@ def _inside_edge(row, z, eta, candidates, span, axial, side, tol):
     if np.any(near):
         exact_span, inverse = np.unique(y[near], return_inverse=True)
         boundary[near] = row_edges(row, exact_span, te_midline=False)[side + 1][inverse, 0]
+    if boundary_nodes is not None:
+        boundary_nodes[indices] |= abs(x - boundary) <= tol
     out = candidates.copy()
     out[indices] = x >= boundary - tol if side == 0 else x <= boundary + tol
     return out
@@ -201,7 +242,37 @@ def _inside_wall(delta, index, edges, sign, tol):
     return inside
 
 
-def _sample_row(fields, row, mesh_walls, z, r, tol, edges, hub_index, tip_index):
+@dataclass(frozen=True, eq=False)
+class _FamilySupport:
+    metal: BladeRow | BladeFamily
+    mask: np.ndarray
+    chord_offset: np.ndarray | None
+    edge_nodes: np.ndarray
+    edge_chi: np.ndarray
+    z: np.ndarray
+    r: np.ndarray
+
+
+def _chart_chord(fields: BladeFields, span_at_nodes: np.ndarray) -> np.ndarray:
+    span = fields.span
+    z_le, z_te = (np.interp(span_at_nodes, span, fields.z[:, j]) for j in (0, -1))
+    r_le, r_te = (np.interp(span_at_nodes, span, fields.r[:, j]) for j in (0, -1))
+    return np.hypot(z_te - z_le, r_te - r_le)
+
+
+def _support_margins(metal, z, r):
+    """Measure signed axial and radial distances to the physical support in metres."""
+    # Wall interpolation clamps across the axial coordinate tolerance at its limits.
+    hub, tip = (np.interp(z, *wall.points.T) for wall in (metal.hub, metal.shroud))
+    eta, inverse = np.unique(np.clip((r - hub) / (tip - hub), 0, 1), return_inverse=True)
+    _, le, te = row_edges(metal, eta, te_midline=False)
+    return np.array([z - le[inverse, 0], te[inverse, 0] - z, r - hub, tip - r])
+
+
+def _sample_row(
+    fields, row, mesh_walls, z, r, tol, edges, hub_index, tip_index, *,
+    sample_width=False, capture=None, reference=None, edge_fraction=0.0, fixed_grid=True,
+):
     hub, shroud = row.walls["hub"], row.walls["shroud"]
     lo = max(hub.points[0, 0], shroud.points[0, 0])
     hi = min(hub.points[-1, 0], shroud.points[-1, 0])
@@ -240,11 +311,31 @@ def _sample_row(fields, row, mesh_walls, z, r, tol, edges, hub_index, tip_index)
     candidate = physical & above_hub & below_tip
     eta = np.clip(eta, 0, 1)
     i = np.arange(z.shape[0])[:, None]
+    boundary_nodes = np.zeros_like(candidate) if capture is not None else None
     for side, aligned in enumerate(matched):
         if aligned:
             candidate &= i >= edges[side] if side == 0 else i <= edges[side]
+            if boundary_nodes is not None:
+                boundary_nodes[edges[side]] = True
         else:
-            candidate = _inside_edge(row, z, eta, candidate, stations, axial[side], side, tol)
+            candidate = _inside_edge(row, z, eta, candidate, stations, axial[side], side, tol,
+                                     boundary_nodes)
+    if reference is not None:
+        lost = reference.mask & ~candidate
+        if np.any(lost):
+            # Limit continuation to a small fraction of the physical family domain.
+            axial_tol = tol + edge_fraction * np.max(fields.z[:, -1] - fields.z[:, 0])
+            radial_tol = tol + edge_fraction * height[lost].max()
+            allowance = np.array([axial_tol, axial_tol, radial_tol, radial_tol])[:, None]
+            # A fitted mesh line can already sit slightly outside the exact cut.
+            # Account for that baseline residual when assessing the new excursion.
+            old = _support_margins(reference.metal, reference.z[lost], reference.r[lost])
+            new = _support_margins(row, z[lost], r[lost])
+            if not (np.all(physical[lost]) and np.all(new >= np.minimum(old, 0) - allowance)):
+                raise GeometryError(
+                    f"{row.name}: a sensitivity probe lost blade support. Reduce the FD step."
+                )
+        candidate = reference.mask
     # Axial position of every chord station at each node's span, linear in span.
     k = np.clip(np.searchsorted(span, eta) - 1, 0, len(span) - 2)
     w = ((eta - span[k]) / (span[k + 1] - span[k]))[..., None]
@@ -252,42 +343,163 @@ def _sample_row(fields, row, mesh_walls, z, r, tol, edges, hub_index, tip_index)
     chi = np.zeros_like(z)
     for idx in zip(*np.nonzero(candidate), strict=True):
         chi[idx] = np.interp(z[idx], zrow[idx], chord)  # clamps to [0, 1] at the edges
+    if reference is not None and fixed_grid:
+        # A node on a fitted edge uses the same boundary station on both probes.
+        # Doing so avoids a kink from clamping only on the exterior side.
+        chi[reference.edge_nodes] = reference.edge_chi
     points = np.stack((eta[candidate], chi[candidate]), axis=-1)
     grid = (span, chord)
-    b = RegularGridInterpolator(grid, fields.blockage_factor)(points)
-    normal = _filled_normal(fields.normal)
+    if sample_width:
+        values = np.maximum(fields.theta_upper - fields.theta_lower, 0.0)
+    else:
+        # Interpolate the occupied fraction so a fully open patch stays exactly open.
+        values = 1.0 - fields.blockage_factor
+    sampled = RegularGridInterpolator(grid, values)(points)
+    if not sample_width:
+        sampled = 1.0 - sampled
+    normal = _reconstruct_edge_normals(fields)
     n = np.stack([RegularGridInterpolator(grid, normal[..., c])(points) for c in range(3)], -1)
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
-    cut_normal = np.zeros(len(points), dtype=bool)
-    if row.te_type == "cut":
-        defined = np.isfinite(fields.normal).all(axis=-1)
-        trailing = points[:, 1] >= 0.5
-        if fields.te_endpoints is not None:
-            cap_start = np.interp(points[:, 0], span, fields.te_endpoints[..., 2].min(axis=1))
-            trailing |= z[candidate] >= cap_start - tol
-        valid = RegularGridInterpolator(grid, defined)(points) >= 1 - 8 * np.finfo(float).eps
-        cut_normal = trailing & valid
-    width = (fields.r * (fields.theta_upper - fields.theta_lower)).max(axis=1)
-    thickness = np.interp(eta[candidate], span, width)
-    return candidate, b, n, thickness, cut_normal
+    chord_offset = None
+    use_grid_chord = reference is None or (not fixed_grid and reference.chord_offset is not None)
+    if all(matched) and use_grid_chord:
+        le, te = edges
+        meridional_chord = np.hypot(z[te] - z[le], r[te] - r[le])[np.nonzero(candidate)[1]]
+        if capture is not None:
+            chord_offset = meridional_chord - _chart_chord(fields, eta[candidate])
+    else:
+        # A probe mesh can end within a row. Use chart endpoints for the full chord.
+        meridional_chord = _chart_chord(fields, eta[candidate])
+        if reference is not None and reference.chord_offset is not None:
+            # Continue the fitted-grid chord at the base point if the family
+            # edges are sampled on a chart during the probe.
+            meridional_chord += reference.chord_offset
+    if capture is not None:
+        edge_nodes = boundary_nodes & candidate
+        capture.append(_FamilySupport(
+            row, candidate, chord_offset, edge_nodes, chi[edge_nodes], z, r,
+        ))
+    return candidate, sampled, n, meridional_chord
+
+
+_RowCharts = BladeFields | Sequence[BladeFields]
+
+
+def _row_charts(machine: Machine, fields: _RowCharts | Sequence[_RowCharts]
+                | Mapping[int | str, _RowCharts]) -> Sequence[_RowCharts]:
+    if isinstance(fields, BladeFields):
+        fields = (fields,)
+    elif isinstance(fields, Mapping):
+        names = [row.name for row in machine.rows]
+        keys = list(range(len(names))) if set(fields) == set(range(len(names))) else names
+        if len(set(keys)) != len(names) or set(fields) != set(keys):
+            raise ExportError("Key fields by every row index or by every unique row name.")
+        fields = [fields[key] for key in keys]
+    elif (len(machine.rows) == 1 and len(fields) > 1
+          and len(fields) == len(machine.rows[0].blade_families)
+          and all(isinstance(chart, BladeFields) for chart in fields)):
+        fields = (fields,)
+    if len(fields) != len(machine.rows):
+        raise ExportError(f"Supply fields for all {len(machine.rows)} rows; got {len(fields)}.")
+    return fields
+
+
+def _extends_beyond_main(row, family):
+    fitted_span = family.surface.span
+    eta = np.union1d(fitted_span, np.linspace(0, 1, 65))
+    _, le, te = row_edges(family, eta, te_midline=False)
+    z, r = np.stack((le, te)).transpose(2, 0, 1)
+    shared_walls = row.hub is family.hub and row.shroud is family.shroud
+    if shared_walls:
+        _, main_le, main_te = row_edges(row, eta, te_midline=False)
+        excess = np.stack((main_le[:, 0] - z[0], z[1] - main_te[:, 0]))
+        # A splitter pinned to a main edge shares it at the fitted stations.
+        # Their separate span splines can drift between these common knots.
+        pinned = np.all(abs(excess[:, np.searchsorted(eta, fitted_span)]) <= 1e-10, axis=1)
+        excess = excess[~pinned]
+    else:
+        hub, tip = row.hub(z), row.shroud(z)
+        span, inverse = np.unique(np.clip((r - hub) / (tip - hub), 0, 1), return_inverse=True)
+        _, main_le, main_te = row_edges(row, span, te_midline=False)
+        i, j = inverse.reshape(z.shape)
+        excess = np.stack((main_le[i, 0] - z[0], z[1] - main_te[j, 0]))
+    return np.any(excess > 1e-10)
+
+
+def _validated_charts(row: BladeRow, charts: _RowCharts, index: int) -> tuple[
+    tuple[BladeRow | BladeFamily, BladeFields], ...
+]:
+    if isinstance(charts, BladeFields):
+        _validate_chart(row, charts)
+        for family in row.splitters:
+            if _extends_beyond_main(row, family):
+                raise SettingsError(
+                    f"{row.name}: {family.name} extends beyond the main family's axial "
+                    f"domain. Pass family_blade_fields(machine, row={index})."
+                )
+        return ((row, charts),)
+    families = row.blade_families
+    if (not isinstance(charts, Sequence) or len(charts) != len(families)
+            or not all(isinstance(chart, BladeFields) for chart in charts)):
+        raise ExportError(f"{row.name}: supply one BladeFields chart per blade family.")
+    if len(families) == 1:
+        _validate_chart(row, charts[0])
+        return ((row, charts[0]),)
+    pairs = tuple(zip(families, charts, strict=True))
+    for family, chart in pairs:
+        _validate_chart(row, chart, family)
+    return pairs
+
+
+def _combine_family_samples(counts, samples, r):
+    masks = [sample[0] for sample in samples]
+    mask = np.logical_or.reduce(masks)
+    overlapping = np.count_nonzero(masks, axis=0) > 1
+    widths = []
+    normal = np.zeros((*r.shape, 3))
+    weighted = np.zeros_like(normal)
+    solidity = np.zeros_like(r)
+    for count, (active, angular_width, n, chord) in zip(counts, samples, strict=True):
+        width = np.zeros_like(r)
+        width[active] = angular_width
+        widths.append(width)
+        normal[active] = n
+        weighted[active] += count * n
+        solidity[active] += chord / (2 * np.pi * r[active] / count)
+    b = combine_blockage(counts, widths, support_masks=masks)
+    total = weighted[overlapping]
+    magnitude = np.linalg.norm(total, axis=-1, keepdims=True)
+    if np.any(magnitude == 0):
+        raise GeometryError("Degenerate combined camber normal. Check the blade-family charts.")
+    normal[overlapping] = total / magnitude
+    n = normal[mask]
+    if not np.isfinite(n).all() or np.any(n[:, 1] <= 1e-12):
+        raise GeometryError("Invalid camber normal. Check the blade-family charts.")
+    return mask, b[mask], n, solidity[mask]
 
 
 def sample_on_mesh(
-    machine: Machine, fields: BladeFields | Sequence[BladeFields] | Mapping[int | str, BladeFields],
+    machine: Machine,
+    fields: _RowCharts | Sequence[_RowCharts] | Mapping[int | str, _RowCharts],
     mesh: MeridionalMesh, *, tolerance_m: float = 1e-10,
 ) -> MeshFields:
     """Interpolate every row's fields onto the nodes of a meridional mesh.
 
     A node belongs to a row when its blade span (from the row's gap-trimmed walls) lies
     in [0, 1] and its axial position lies between the leading and trailing edge at that
-    span. Values are bilinear in (span, chord) on the row's chart.
+    span. Values are bilinear in (span, chord) on each chart. With separate family
+    charts, the row occupies their union. Metal widths and solidities add, and the
+    effective camber normal is the normalized blade-count-weighted sum.
 
     Parameters
     ----------
     machine : Machine
-    fields : BladeFields, sequence or mapping of BladeFields
-        One chart for a single-row machine, or one per row in downstream order.
-        A mapping uses zero-based row indices or unique row names as keys.
+    fields : BladeFields, sequence or mapping
+        Each row takes a single chart or a sequence of charts in blade-family order.
+        Use ``family_blade_fields`` if any secondary family extends axially beyond the main.
+        Supply rows in downstream order or key a mapping by zero-based indices or
+        unique row names. On a single-row machine, pass its chart or family sequence
+        directly.
     mesh : MeridionalMesh
         Single-block meridional mesh, for example from :func:`paraturbo.grid.s2m`.
     tolerance_m : float, optional
@@ -316,52 +528,95 @@ def sample_on_mesh(
     >>> int(sampled.blade_present.sum()) > 0
     True
     """
-    if not hasattr(mesh, "z"):
+    return _sample_on_mesh(machine, fields, mesh, tolerance_m=tolerance_m)
+
+
+def _sample_on_mesh(
+    machine: Machine, fields: _RowCharts | Sequence[_RowCharts] | Mapping[int | str, _RowCharts],
+    mesh: MeridionalMesh, *, tolerance_m: float = 1e-10,
+    capture: list[_FamilySupport] | None = None,
+    reference: Sequence[_FamilySupport] | None = None, edge_fraction: float = 0.0,
+    fixed_grid: bool = True,
+) -> MeshFields:
+    if not hasattr(mesh, "z") or not hasattr(mesh, "r"):
         raise ExportError("Sample on a single-block MeridionalMesh (use mesh.annulus for a bulb).")
+    try:
+        z, r = np.asarray(mesh.z, float), np.asarray(mesh.r, float)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ExportError("Supply numeric meridional z and r arrays in metres.") from exc
+    if z.ndim != 2 or z.shape != r.shape or min(z.shape) < 2:
+        raise ExportError("Supply matching two-dimensional z and r arrays of at least 2x2 nodes.")
+    if not (np.isfinite(z).all() and np.isfinite(r).all()):
+        raise GeometryError("Supply finite meridional coordinates in metres.")
+    step, span_steps = (np.hypot(np.diff(z, axis=k), np.diff(r, axis=k)) for k in (0, 1))
+    if any(np.any((edges == 0) | ~np.isfinite(edges)) for edges in (step, span_steps)):
+        raise GeometryError("Supply finite, nonzero mesh edge lengths along both axes.")
     if not np.isfinite(tolerance_m) or tolerance_m < 0:
         raise ExportError("Set tolerance_m to a finite nonnegative distance in metres.")
-    if isinstance(fields, BladeFields):
-        fields = (fields,)
-    elif isinstance(fields, Mapping):
-        names = [row.name for row in machine.rows]
-        keys = list(range(len(names))) if set(fields) == set(range(len(names))) else names
-        if len(set(keys)) != len(names) or set(fields) != set(keys):
-            raise ExportError("Key fields by every row index or by every unique row name.")
-        fields = [fields[key] for key in keys]
-    if len(fields) != len(machine.rows):
-        raise ExportError(f"Supply fields for all {len(machine.rows)} rows; got {len(fields)}.")
-    z, r = np.asarray(mesh.z, float), np.asarray(mesh.r, float)
+    fields = _row_charts(machine, fields)
     shape = z.shape
     present = np.zeros(shape, bool)
     row_index = np.full(shape, -1)
     b = np.ones(shape)
     normal = np.zeros((*shape, 3))
-    count, rpm, zone = np.zeros(shape), np.zeros(shape), np.zeros(shape)
-    cut_normal = np.zeros(shape, dtype=bool)
-    for k, (row, chart) in enumerate(zip(machine.rows, fields, strict=True)):
-        _validate_chart(row, chart)
-        interfaces = getattr(mesh, "interfaces", None) or {}
-        edges = tuple(interfaces.get(f"row{k}.{name}") for name in ("LE", "TE"))
-        if not all(isinstance(i, (int, np.integer)) and 0 <= i < shape[0] for i in edges):
+    count, rpm = np.zeros(shape), np.zeros(shape)
+    clearance = np.zeros(shape, dtype=bool)
+    row_chord = np.zeros(shape)
+    family_solidity = []
+    supports = iter(reference or ())
+    interfaces = getattr(mesh, "interfaces", None)
+    indices = getattr(mesh, "clearance_indices", None) or {}
+    for k, (row, charts) in enumerate(zip(machine.rows, fields, strict=True)):
+        pairs = _validated_charts(row, charts, k)
+        prefix = f"row{k}."
+        legacy = interfaces is None and len(machine.rows) == 1
+        edges = ((getattr(mesh, "leading_index", None), getattr(mesh, "trailing_index", None))
+                 if legacy else tuple((interfaces or {}).get(prefix + e) for e in ("LE", "TE")))
+        if not (all(isinstance(i, (int, np.integer)) and not isinstance(i, bool) for i in edges)
+                and 0 <= edges[0] < edges[1] < shape[0]):
+            if legacy:
+                raise ExportError("Set legacy mesh indices to 0 <= leading_index < trailing_index "
+                                  "< the number of streamwise nodes.")
             edges = (None, None)
-        elif edges[0] >= edges[1]:
-            edges = (None, None)
-        indices = getattr(mesh, "clearance_indices", None) or {}
-        mask, values, n, thickness, valid_cut = _sample_row(
-            chart, row, machine.walls, z, r, tolerance_m, edges,
-            indices.get(f"row{k}.hub"), indices.get(f"row{k}.tip"),
-        )
+        hub, tip = indices.get(prefix + "hub"), indices.get(prefix + "tip")
+        samples = []
+        for metal, chart in pairs:
+            support = next(supports, None)
+            samples.append(_sample_row(
+                chart, metal, machine.walls, z, r, tolerance_m, edges, hub, tip,
+                sample_width=len(pairs) > 1,
+                capture=capture, reference=support if fixed_grid or len(pairs) > 1 else None,
+                edge_fraction=edge_fraction, fixed_grid=fixed_grid,
+            ))
+        if len(samples) == 1:
+            mask, values, n, chord = samples[0]
+            row_chord[mask] = chord
+        else:
+            mask, values, n, combined = _combine_family_samples(
+                [metal.blade_count for metal, _ in pairs], samples, r,
+            )
+            family_solidity.append((mask, combined))
         if np.any(present & mask):
             raise ExportError(f"Rows {row_index[present & mask][0]} and {k} overlap on the mesh.")
         present |= mask
         row_index[mask] = k
-        b[mask], normal[mask], zone[mask] = values, n, thickness
-        cut_normal[mask] = valid_cut
+        b[mask], normal[mask] = values, n
         count[mask], rpm[mask] = row.blade_count, row.rpm
-    step = np.hypot(np.diff(z, axis=0), np.diff(r, axis=0))
+        le, te = edges
+        if le is not None:
+            band = slice(le, te + 1)
+            if hub is not None:
+                clearance[band, :hub] = True
+            elif row.hub_gap_m is not None:
+                clearance[band] |= r[band] < row.hub(z[band]) - 1e-10
+            if tip is not None:
+                clearance[band, tip + 1 :] = True
+            elif row.tip_gap_m is not None:
+                clearance[band] |= r[band] > row.shroud(z[band]) + 1e-10
     arc = np.concatenate((np.zeros((1, shape[1])), np.cumsum(step, axis=0)))
-    _extrapolate_edges(normal, row_index, arc, zone, cut_normal)
-    dz, dr = np.gradient(z, axis=0), np.gradient(r, axis=0)
+    edge_order = 2 if shape[0] >= 3 else 1
+    dz = np.gradient(z, axis=0, edge_order=edge_order)
+    dr = np.gradient(r, axis=0, edge_order=edge_order)
     phi = np.arctan2(dr, dz)
     nz, nt, nr = normal[..., 0], normal[..., 1], normal[..., 2]
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -376,14 +631,19 @@ def sample_on_mesh(
             stream[idx, j] = segment
             if len(idx) > 1:
                 curvature[idx, j] = np.abs(np.gradient(kappa[idx, j], segment))
-    span_arc = np.concatenate(
-        (np.zeros((shape[0], 1)), np.cumsum(np.hypot(np.diff(z, axis=1), np.diff(r, axis=1)), 1)),
-        axis=1,
-    )
+    zeros = np.zeros(shape[0])
+    span_arc = np.column_stack((zeros, np.cumsum(span_steps, axis=1)))
+    casing_arc = np.column_stack((np.cumsum(span_steps[:, ::-1], axis=1)[:, ::-1], zeros))
     spanwise = np.where(present, span_arc / span_arc[:, -1:], 0.0)
+    pitch = np.divide(2 * np.pi * r, count, out=np.zeros(shape), where=present)
+    solidity = np.divide(row_chord, pitch, out=np.zeros(shape), where=pitch > 0)
+    for mask, combined in family_solidity:
+        solidity[mask] = combined
     return MeshFields(
         z=z, r=r, blade_present=present, row_index=row_index, blockage_factor=b,
         normal=normal, blade_count=count, rpm=rpm,
         gas_path_angle=np.where(present, phi, 0.0), metal_angle=kappa, lean_angle=lean,
         camber_curvature=curvature, streamwise_length=stream, spanwise_length=spanwise,
+        clearance_present=clearance & ~present, wall_distance_hub_m=span_arc,
+        wall_distance_casing_m=casing_arc, pitch_m=pitch, solidity=solidity,
     )

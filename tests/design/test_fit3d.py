@@ -12,12 +12,23 @@ import yaml
 from numpy.testing import assert_allclose, assert_array_equal
 
 from paraturbo.cases import load
-from paraturbo.design.blade import ParametricBlade, SectionLaws
+from paraturbo.design.blade import DualCSTBlade, ParametricBlade, SectionLaws, SuctionThicknessBlade
 from paraturbo.design.fit3d import _fit_default_profiles, _surface_dist, fit
-from paraturbo.design.section import BSpline, Cut, Ellipse, Section, Sharp, fit_section
+from paraturbo.design.section import (
+    BSpline,
+    Cut,
+    DualCSTSection,
+    Ellipse,
+    Round,
+    Section,
+    Sharp,
+    SuctionThicknessSection,
+    fit_section,
+)
 from paraturbo.design.section.camber import CurvatureSpline
 from paraturbo.design.section.thickness import DCP
 from paraturbo.design.spanlaw import SpanLaw
+from paraturbo.design.vector import DesignVector
 from paraturbo.errors import SettingsError
 from paraturbo.geometry.model import Machine, Wall
 
@@ -29,6 +40,14 @@ BOUNDARIES = (
     "2d_fit_to_span_laws",
     "span_laws_to_3d_machine",
 )
+FIT_STATUSES = ("converged", "bound_limited", "stalled", "max_iter")
+
+
+def _check_status_counts(result):
+    for status in FIT_STATUSES:
+        assert type(result.deviation[status]) is int
+        assert result.deviation[status] == sum(f.status == status for f in result.section_fits)
+    assert sum(result.deviation[k] for k in FIT_STATUSES) == len(result.spans)
 
 
 def measured(machine, row=0, **kw):
@@ -64,9 +83,7 @@ def measured(machine, row=0, **kw):
         )
         / np.sqrt(2),
     )
-    assert sum(result.deviation[k] for k in ("converged", "stalled", "budget_exhausted")) == len(
-        result.spans
-    )
+    _check_status_counts(result)
     return result
 
 
@@ -161,10 +178,84 @@ def test_fit_default_preserves_sharp_and_explicit_round_overrides(cone):
     assert fit(source, te="round", **options).machine.rows[0].te_type == "round"
 
 
+@pytest.mark.parametrize(
+    ("model", "selector", "parameter"),
+    [
+        (DualCSTBlade(sections=DualCSTSection(te=Sharp())), {"family": "dual_cst"}, "nose_weight"),
+        (
+            DualCSTBlade(sections=DualCSTSection(te=Cut())),
+            {"camber": DualCSTSection},
+            "te_thickness",
+        ),
+        (DualCSTBlade(sections=DualCSTSection(te=Round())), {"initial": "dual_cst"}, "te.join"),
+        (
+            SuctionThicknessBlade(
+                sections=SuctionThicknessSection(
+                    te=Cut(),
+                    thickness=BSpline(t_out=0.015),
+                )
+            ),
+            {"family": "suction_thickness"},
+            "thickness.t_out",
+        ),
+        (SuctionThicknessBlade(), {"initial": SuctionThicknessSection()}, "control[0]"),
+    ],
+)
+def test_fit_direct_blades_rebuild_on_a_conical_passage(cone, model, selector, parameter):
+    from dataclasses import replace
+
+    model = replace(
+        model, chord=SpanLaw.linear(0.052, 0.061), stagger=0.24, lean=0.05, blade_count=20
+    )
+    source = model.build(Machine("cone", cone.walls, ()))
+    spans = [0.2, 0.5, 0.8]
+    result = fit(source, spans=spans, span_controls=3, iterations=50, fit_joins=True, **selector)
+    _check_status_counts(result)
+    assert isinstance(result.blade, type(model))
+    assert result.machine.rows[0].te_type == source.rows[0].te_type
+    assert max(s.symmetric.mean_percent for s in result.section_fits) < 0.01
+    assert result.stage_errors["sections_to_2d_fit"].rms_mm < 0.01
+    assert result.stage_errors["2d_fit_to_span_laws"].rms_mm < 0.01
+    assert result.deviation["rms_mm"] < 0.1
+    for law in (
+        *result.blade.parameters.values(),
+        result.blade.chord,
+        result.blade.stagger,
+        result.blade.sweep,
+        result.blade.lean,
+    ):
+        assert law.interval == (0.2, 0.8)
+        np.testing.assert_array_equal(law([0.0, 1.0]), law([0.2, 0.8]))
+    assert parameter in result.blade.parameters
+    design = DesignVector.blade(result.blade, result.channel, parameters=[f"{parameter}.values[0]"])
+    assert np.isfinite(design.sample_surface(design.x0, span=[0.5])).all()
+    record = result.to_dict()
+    assert record["config"]["blade"]["model"] == type(model).__name__
+    assert record["summary"]["camber"] == type(model).__name__.removesuffix("Blade")
+    assert type(model).__name__.removesuffix("Blade") in result.summary()
+    assert all(np.isfinite(n) for n in result.bfm_check.values())
+
+
 def test_section_fit_accepts_dcp_seed_at_branch_boundary():
     seed = Section(thickness=DCP(0.5, 0.12))
     result = fit_section(seed._contour(65, 9), initial=seed, global_start=False, iterations=2)
     assert np.isfinite(result.deviation.rms)
+
+
+@pytest.mark.parametrize(("iterations", "status"), [(10, "max_iter"), (35, "bound_limited")])
+def test_dual_cst_cut_thickness_bound_preserves_termination(iterations, status):
+    section = DualCSTSection(te=Cut(), te_thickness=0.25, chord=0.07)
+    geometry = section.build(129)
+    result = fit_section(
+        geometry.contour,
+        initial="dual_cst",
+        te=Cut,
+        edge_hints=geometry.camber[[0, -1]],
+        iterations=iterations,
+    )
+    assert result.status == status
+    assert not result.converged
+    assert "te_thickness" in result.diagnostics["active_bounds"]
 
 
 def test_result_protocol(synthetic, tmp_path):
@@ -215,7 +306,7 @@ def test_other_families(cone, camber, thickness):
         global_start="auto",
     )
     assert all(
-        f.status in ("converged", "budget_exhausted", "stalled") for f in result.section_fits
+        f.status in FIT_STATUSES for f in result.section_fits
     )
     if camber == "parabola":
         assert result.section_fits[0].diagnostics["n_starts"] > 1

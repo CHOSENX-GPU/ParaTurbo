@@ -17,10 +17,12 @@
 `ParaTurbo` is an MIT-licensed Python library for axial compressor, fan, and turbine geometry preprocessing. It implements parametric 2-D/3-D blade construction and inverse fitting, `Baseline + ΔSurface` shape modification, axisymmetric meridional (`S2m`) boundary-layer and clearance meshing, body-force (`BFM`) geometry field extraction and reconstruction, and constrained DOE/sensitivity analysis using only `numpy`, `scipy`, and `PyYAML`. Exported geometries target `geomTurbo`, `YAML`, `CTurboBFM`, `SU2_BFM`, `VTK`, and 3-D passage meshers such as [`TurboAutoMesh`](https://github.com/BUAA-FAEL/TurboAutoMesh).
 
 <p align="center">
-  <img src="assets/hero-banner.svg" alt="ParaTurbo v1.0.0 Overview" width="100%" />
+  <img src="assets/hero-banner.svg" alt="ParaTurbo capability overview" width="100%" />
 </p>
 
 ## Scope &amp; Capabilities
+
+**New in v1.1.0.** $G^3$ edge blends and staged prototype modifiers, external CFD surface embedding with `PointSet` and matrix-free `surface_jvp`/`surface_vjp`, area- and Sobolev-weighted POD, and gradient-based active subspaces. S2m adds Sorenson smoothing and wall-angle diagnostics. Splitter and tandem rows support multi-family BFM extraction and sampling, with geometric field pullbacks via `bfm_jacobian`.
 
 - **Parametric blades (`D-I`, `D-II`, `D-IV`)**: Conformal camber–thickness lofting (`CurvatureSpline`, `MetalAngleSpline`, `CircularArc`, `MCA`, `Parabola`, `DCP`, `SlopeIntegral`, `NACA65Mean`), direct airfoils (`DualCST`, DLR `SuctionThickness` enforcing $\|\kappa_{\text{SS}}\|t < 1$), and inverse `FieldBlade` reconstruction, with `Ellipse` / $G^2$ `CurvatureContinuous` leading edges and `Round` / `Sharp` / `Cut` trailing edges.
 - **Additive modification (`M-I`, `M-II`, `M-III`)**: Perturbs an existing `BladeSurface` directly via $\mathbf{X}_{\text{mod}} = \mathbf{X}_{\text{base}} + \Delta\mathbf{X}$ (reducing to the baseline when increments vanish), covering conformal engineering laws, Hicks–Henne/B-spline bumps, stream-aligned FFD/DMFFD lattices, and Gallimore flow-relative transformations.
@@ -85,7 +87,7 @@ Layer import boundaries, optional-dependency isolation, and SHA-256 verification
 
 ## Showcase Results
 
-Run all six numbered examples (`python -X utf8 benchmarks/gallery.py --out benchmarks/output/gallery`) or open the notebooks under [`examples/`](examples/README.md). Below are representative meridional projections from Rotor 67 re-parameterisation and Stage 35 dual-gap `S2m` meshing; see [Examples &amp; Results](docs/en/gallery/showcase_cases.md) for all figures and metrics.
+Run all seven numbered examples (`python -X utf8 benchmarks/gallery.py --out benchmarks/output/gallery`) or open the notebooks under [`examples/`](examples/README.md). Below are representative meridional projections from Rotor 67 re-parameterisation and Stage 35 dual-gap `S2m` meshing. See [Examples &amp; Results](docs/en/gallery/showcase_cases.md) for gallery figures and metrics.
 
 <p align="center">
   <img src="assets/gallery/01_rotor67_comparison_bfm.png" alt="Rotor 67 meridional surface deviation, blockage delta, and metal angle delta" width="96%" />
@@ -102,6 +104,7 @@ Run all six numbered examples (`python -X utf8 benchmarks/gallery.py --out bench
 | [`04_stage35_stator_channel`](examples/04_stage35_stator_channel/04_stage35_stator_channel.ipynb) | Stage 35 | Stator dihedral + hub B-spline edit with gap-preserving row follow and `(118, 101)` `S2m` mesh |
 | [`05_new_blade`](examples/05_new_blade/05_new_blade.ipynb) | Clean-sheet | D-I (`CurvatureSpline` + $G^2$ LE + `Cut` TE), D-II (`DualCST`, `SuctionThickness`), D-IV `FieldBlade` |
 | [`06_doe_sensitivity`](examples/06_doe_sensitivity/06_doe_sensitivity.ipynb) | Rotor 37 DOE | 100-sample LHS DOE, 3-mode POD (`99.971%` variance), `pt.jacobian`, adjoint test, Sobolev smoothing |
+| [`07_splitter_tandem_and_bfm_adjoint`](examples/07_splitter_tandem_and_bfm_adjoint/) | Rotor 67 multi-element rows | Splitter and tandem checks, Sorenson wall angles, multi-family BFM sampling, and a fixed-mesh adjoint test |
 
 ## Documentation
 

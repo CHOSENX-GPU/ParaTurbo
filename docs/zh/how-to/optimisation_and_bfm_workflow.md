@@ -121,3 +121,60 @@ pt.export.write_cturbobfm(output_dir / "grid.csv", sampled)
 ```
 
 在 `sampled.blade_present` 标记的叶片区域内，采样结果包含 `(n_z, n_theta, n_r)` 法向、流道倾角 $\phi$、金属角 $\kappa$、斜度角 $\lambda$、曲率及堵塞因子 $b$。间隙层和上下游导管内的堵塞因子为 `1.0`，其余叶片几何量为零。
+
+## 7. 将 CFD 表面梯度拉回设计空间
+
+将以米为单位的基线 CFD 笛卡尔节点 `cfd_xyz` 嵌入一次。对每个归一化设计点 `x`，在 `points.update(x)` 返回的表面上计算 CFD 目标，并按相同节点顺序取得笛卡尔梯度 `g_xyz`。嵌入和拉回使用同一个材料采样网格。
+
+```python
+sampling = dict(n_span=5, n_chord=9)
+cfd_xyz = dv.sample_surface(dv.x0, **sampling).reshape(-1, 3)
+points = pt.PointSet.embed(dv, cfd_xyz, **sampling)
+print(points.max_residual_m)
+cfd_samples = [(x, rng.normal(size=cfd_xyz.shape)) for x in doe.x[:4]]
+gradients = np.stack([
+    pt.surface_vjp(dv, points.pullback_to_grid(g_xyz), x=x, **sampling)
+    for x, g_xyz in cfd_samples
+])
+subspace = pt.active_subspace(gradients, dv=dv, n_modes=1, n_bootstrap=20, seed=0)
+```
+
+`cfd_samples` 为各设计点的 `(x, g_xyz)` 对。先检查嵌入残差，再根据主动子空间的特征值和 bootstrap 诊断选择降阶维数。
+
+## 8. 在 Sorenson S2m 网格上采样分流或串列叶排
+
+```python
+rotor = pt.load_case("rotor67")
+splitter = pt.add_splitter(rotor, inlet_angle_delta_deg=4.0)
+tandem = pt.split_to_tandem(rotor, axial_overlap=0.05)
+for machine in (splitter, tandem):
+    print(pt.check(machine, limits={"span_stations": [0.5]}).summary())
+
+mesh = pt.grid.s2m(
+    splitter, axial_nodes=67, span_nodes=19,
+    clearances=pt.grid.GapSpacing(cells=3),
+    flowpath_config=pt.grid.FlowPathConfig(elliptic_mode="sorenson"),
+)
+wall_angles = pt.grid.measure_flowpath_quality(mesh).wall_angle_deg
+chart_options = dict(span_nodes=5, chord_nodes=9)
+charts = pt.family_blade_fields(splitter, **chart_options)
+sampled = pt.fields.sample_on_mesh(splitter, charts, mesh)
+```
+
+壁面交角以度为单位。采样时将两个叶族的几何场合并到同一叶排网格上。已有独立前后叶面时，可用 `pt.assemble_tandem_row` 装配。
+
+## 9. 将 BFM 伴随载荷拉回设计向量
+
+若求解器提供目标对 S2m 节点堵塞因子的导数 `d_objective_db`，按 `result.mask` 的网格索引顺序选取叶片区域节点。
+
+```python
+design = pt.DesignVector.modification(splitter, laws=("sweep", "lean"), stations=1)
+result = pt.bfm_jacobian(design, mesh, row=0, **chart_options)
+d_objective_db = np.ones_like(mesh.z)
+load = d_objective_db[result.mask]
+d_objective_dx = result.vjp(load, output="blockage_factor")
+```
+
+拉回使用归一化设计坐标下的几何场有限差分敏度。默认的 `mesh_mode="fixed"` 固定采样网格和活跃节点掩码。若要计入网格运动，省略网格参数，使用 `mesh_mode="deform"` 并通过 `s2m_kwargs` 传入相同的网格设置。
+
+[示例 07](../../../examples/07_splitter_tandem_and_bfm_adjoint/) 使用紧凑网格拟合的 Rotor 67 演示几何构造与采样，随后在单叶族基线上用合成载荷核对转置恒等式。

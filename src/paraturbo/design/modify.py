@@ -11,30 +11,96 @@ from typing import Literal, Protocol, Self, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.interpolate import CubicSpline, RectBivariateSpline, make_interp_spline
-from scipy.optimize import brentq
-from scipy.spatial import cKDTree
+from scipy.interpolate import BSpline, RectBivariateSpline
 
-from paraturbo.design.conventions import rotation_sign
 from paraturbo.design.spanlaw import SpanLaw
-from paraturbo.errors import GeometryError, SettingsError
-from paraturbo.fields.sections import _BODY_STATIONS
-from paraturbo.geometry._cuts import SIDES, span_cut
+from paraturbo.errors import SettingsError
+from paraturbo.geometry._cuts import SIDES
 from paraturbo.geometry.fit import BladeSurface
-from paraturbo.geometry.meridional import _row_meridian
 from paraturbo.geometry.model import BladeRow, Machine
-from paraturbo.geometry.stream import (
-    StreamSurface,
-    _expm1c,
-    _log1pc,
-    _readonly,
-    meridional_distance,
-)
+from paraturbo.geometry.stream import _readonly
 
-Stacking = Literal["centroid", "le", "te"] | float
-Section = dict[str, NDArray]
+from . import _engineering_spec
+from ._clearances import _cartesian_tangent as _cartesian_tangent
+from ._clearances import _cells as _cells
+from ._clearances import _clearances as _clearances
+from ._clearances import _conformal_span_partial as _conformal_span_partial
+from ._clearances import _cylindrical_tangent as _cylindrical_tangent
+from ._clearances import _EdgeCurve as _EdgeCurve
+from ._clearances import (
+    _engineering_law_columns,
+    _evaluate_engineering,
+    _run_composite,
+    _step_engineering_jacobian,
+)
+from ._clearances import _feet as _feet
+from ._clearances import _FixedTrimMachine as _FixedTrimMachine
+from ._clearances import _material_map as _material_map
+from ._clearances import _MaterialMap as _MaterialMap
+from ._clearances import _MeridianFamily as _MeridianFamily
+from ._clearances import _normal_at as _normal_at
+from ._clearances import _offset_anchors as _offset_anchors
+from ._clearances import _reference_map as _reference_map
+from ._clearances import _retrim as _retrim
+from ._clearances import _samples as _samples
+from ._clearances import _section_stream as _section_stream
+from ._clearances import _Taper as _Taper
+from ._clearances import _TaperedWall as _TaperedWall
+from ._clearances import _tapers as _tapers
+from ._clearances import _transport_clearances as _transport_clearances
+from ._clearances import _vertex_normals as _vertex_normals
+from ._clearances import _wall_slope as _wall_slope
+from ._clearances import _with_row as _with_row
+from ._clearances import _zero as _zero
+from ._engineering_spec import KERNEL_LAWS as _LAWS
+from ._section_ops import _EXTENTS as _EXTENTS
+from ._section_ops import Section as Section
+from ._section_ops import Stacking as Stacking
+from ._section_ops import _angles as _angles
+from ._section_ops import _CamberSplit as _CamberSplit
+from ._section_ops import _check_local_law as _check_local_law
+from ._section_ops import _chord_window as _chord_window
+from ._section_ops import _cross as _cross
+from ._section_ops import _edge_shear as _edge_shear
+from ._section_ops import _local_shape as _local_shape
+from ._section_ops import _ray_bounds as _ray_bounds
+from ._section_ops import _ring as _ring
+from ._section_ops import _seam_window as _seam_window
+from ._section_ops import _self_intersects as _self_intersects
+from ._section_ops import _shape_increment as _shape_increment
+from ._section_ops import _shape_increment_with_jacobian as _shape_increment_with_jacobian
+from ._section_ops import _smootherstep as _smootherstep
+from ._section_ops import _stacking_point as _stacking_point
+from ._section_ops import _stacking_tangent as _stacking_tangent
+from ._section_ops import _validate_engineering_settings, _validate_row
+from ._section_ops import _validate_section as _validate_section
+
 _ZERO = SpanLaw.constant()
-_LAWS = ("sweep", "lean", "stagger", "recamber_le", "recamber_te", "thickness_scale")
+_CAMBER_SPLIT_LAWS = _engineering_spec.CAMBER_SPLIT_LAWS
+
+
+@lru_cache(maxsize=32)
+def _law_basis_spline(n, knots):
+    controls = np.eye(n)
+    while len(controls) < 4:
+        w = np.arange(1, len(controls))[:, None] / len(controls)
+        controls = np.vstack((controls[0], w * controls[:-1] + (1 - w) * controls[1:],
+                              controls[-1]))
+    return BSpline(knots, controls, 3, extrapolate=False)
+
+
+def law_basis(law: SpanLaw, eta: NDArray) -> NDArray:
+    """Evaluate the linear control basis of a SpanLaw on its clamped interval.
+
+    Examples
+    --------
+    >>> law_basis(SpanLaw.linear(0, 1), np.array([0.25])).round(14).tolist()
+    [[0.75, 0.25]]
+    """
+    if type(law) is not SpanLaw:
+        raise SettingsError("Use a SpanLaw with explicit values to evaluate a control basis.")
+    # The basis depends only on the knot configuration.
+    return _law_basis_spline(len(law.values), tuple(law._spline.t))(np.clip(eta, *law.interval))
 
 
 @runtime_checkable
@@ -77,20 +143,8 @@ class BladeModifier(Protocol):
         ...
 
 
-def _samples(machine: Machine, row: int) -> Section:
-    if not isinstance(machine, Machine):
-        raise SettingsError("Supply a Machine as the modification baseline.")
-    if type(row) is not int or not 0 <= row < len(machine.rows):
-        raise SettingsError(f"Select a row index in [0, {len(machine.rows) - 1}].")
-    return dict(machine.rows[row].surface.samples)
-
-
-def _zero(samples: Section) -> Section:
-    return {s: np.zeros_like(a) for s, a in samples.items()}
-
-
-def _with_row(machine, index, blade):
-    return replace(machine, rows=(*machine.rows[:index], blade, *machine.rows[index + 1 :]))
+def _empty_tangent(samples, n=0):
+    return np.zeros((sum(samples[s].size for s in SIDES), n))
 
 
 class _SampleModifier:
@@ -167,6 +221,35 @@ class Modification(_SampleModifier):
     min_thickness_m : float
         Minimum normal thickness in metres, evaluated on 21 conformal chord stations
         from 5 to 95 percent. The default requires positive interior thickness.
+    le_thickness, te_thickness : SpanLaw
+        Fractional increments of normal thickness near the leading and trailing edges.
+    te_wedge : SpanLaw
+        Trailing-edge wedge angle increment in radians, strictly between -pi/2 and pi/2.
+    le_thickness_extent, te_thickness_extent, te_wedge_extent : float
+        Support of each edge control as a fraction of conformal chord, in (0, 0.5].
+    camber_bump : SpanLaw
+        Chord-normal camber displacement in conformal chord fractions.
+    thickness_shift : SpanLaw
+        Chordwise thickness redistribution in [-0.20, 0.20]. Positive values shift
+        peak thickness toward the trailing edge and negative values toward the leading edge.
+    suction_thickness, pressure_thickness : SpanLaw
+        Normal thickness increments on each named side.
+    suction_thickness_mode, pressure_thickness_mode : {"fraction", "conformal"}
+        Fractional scaling or an absolute outward increment in conformal coordinates.
+    camber_center, camber_width, suction_center, suction_width : float
+        Compact window centres and widths as fractions of the conformal chord.
+    pressure_center, pressure_width : float
+        Centre and width of the pressure-side window as fractions of conformal chord.
+    le_shift, te_shift : SpanLaw
+        Leading and trailing edge shifts in dimensionless m', blended linearly in chord.
+    edge_preserve_stagger : bool
+        Move the edge shifts parallel to the chord in (m', theta) to preserve its angle.
+
+    Notes
+    -----
+    Local camber and signed normal increments fade at the actual surface
+    seams when they differ from the axial extrema. A cut TE evaluates the
+    wedge from each cap endpoint to the common merge station.
 
     Examples
     --------
@@ -185,54 +268,71 @@ class Modification(_SampleModifier):
     le_extent: float = 0.25
     te_extent: float = 0.25
     min_thickness_m: float = 0.0
+    le_thickness: SpanLaw = _ZERO
+    te_thickness: SpanLaw = _ZERO
+    te_wedge: SpanLaw = _ZERO
+    camber_bump: SpanLaw = _ZERO
+    thickness_shift: SpanLaw = _ZERO
+    suction_thickness: SpanLaw = _ZERO
+    pressure_thickness: SpanLaw = _ZERO
+    le_shift: SpanLaw = _ZERO
+    te_shift: SpanLaw = _ZERO
+    le_thickness_extent: float = 0.15
+    te_thickness_extent: float = 0.20
+    te_wedge_extent: float = 0.20
+    camber_center: float = 0.5
+    camber_width: float = 0.4
+    suction_thickness_mode: Literal["fraction", "conformal"] = "fraction"
+    pressure_thickness_mode: Literal["fraction", "conformal"] = "fraction"
+    suction_center: float = 0.5
+    suction_width: float = 1.0
+    pressure_center: float = 0.5
+    pressure_width: float = 1.0
+    edge_preserve_stagger: bool = False
 
     def __post_init__(self) -> None:
         """Check settings that are independent of a baseline row."""
-        for name in _LAWS:
-            law = getattr(self, name)
-            if not isinstance(law, SpanLaw) or np.iscomplexobj(law.values):
-                raise SettingsError(f"Use a real SpanLaw for {name}.")
-        pivot = self.stacking
-        if isinstance(pivot, str):
-            valid_pivot = pivot in ("centroid", "le", "te")
-        else:
-            valid_pivot = isinstance(pivot, (int, float)) and 0 <= pivot <= 1
-        if not valid_pivot:
-            raise SettingsError("Use stacking='centroid', 'le', 'te', or a chord fraction [0, 1].")
-        if not (0 < self.le_extent <= 0.5 and 0 < self.te_extent <= 0.5):
-            raise SettingsError("Use LE/TE recamber extents in (0, 0.5].")
-        if not (np.isfinite(self.min_thickness_m) and self.min_thickness_m >= 0):
-            raise SettingsError("Use a finite, nonnegative minimum thickness in metres.")
+        _validate_engineering_settings(self)
 
     def _delta(self, machine: Machine, row: int, samples: Section) -> Section:
-        if not any(any(getattr(self, name).values) for name in _LAWS):
+        if not self._active_laws():
             return _zero(samples)
-        blade = machine.rows[row]
-        chart = _material_map(machine, row, samples)
-        direction = rotation_sign(blade.rpm)
-        dq = {s: np.empty_like(chart.eta[s]) for s in SIDES}
-        dt = {s: np.empty_like(chart.eta[s]) for s in SIDES}
-        for i, span in enumerate(blade.surface.span):
-            stream = _section_stream(blade, float(np.clip(span, 0, 1)))
-            section = {
-                s: np.column_stack(
-                    (stream.coordinates(samples[s][i, :, 2])[1], chart.theta[s][i], chart.eta[s][i])
-                )
-                for s in SIDES
-            }
-            ring = _ring(section)
-            # Interpolate physical span at the same pivot used for the rigid
-            # stagger. An extended/warped input section still has one sweep,
-            # one rigid angle and one set of thickness/camber settings.
-            pivot = _stacking_point(ring, self.stacking)
-            eta = float(np.clip(pivot[2], 0, 1))
-            increments = [float(getattr(self, k)(eta)) for k in _LAWS]
-            sides = {s: a[:, :2] for s, a in section.items()}
-            changed = _shape_increment(self, sides, pivot[:2], increments)
-            for side, (qchange, tchange) in changed.items():
-                dq[side][i] = qchange + increments[0]
-                dt[side][i] = tchange + direction * increments[1]
-        return chart.deform(dq, dt)
+        return self._evaluate(machine, row, samples)
+
+    def _active_laws(self):
+        return tuple(name for name in _LAWS if any(getattr(self, name).values))
+
+    def _law_columns(self, laws=None):
+        return _engineering_law_columns(self, laws)
+
+    def surface_jacobian(
+        self, machine: Machine, *, row: int = 0, laws: Sequence[str] | None = None,
+    ) -> NDArray:
+        """Differentiate material XYZ (m) with respect to engineering law values.
+
+        Rows flatten pressure then suction in (span, chord, XYZ) C order.
+        Columns follow the engineering kernel order and then the control order
+        of each law. By default, include laws with at least one nonzero value.
+        Pass `laws` to select explicit controls, including zero-valued laws.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> Modification().surface_jacobian(load("rotor37"), laws=("lean",)).shape[1]
+        1
+        """
+        samples = _samples(machine, row)
+        controls, n = self._law_columns(laws)
+        tangent = _empty_tangent(samples, n)
+        return self._step_jacobian(machine, row, samples, tangent, controls)[1]
+
+    def _step_jacobian(self, machine, row, samples, incoming, controls, convert=None):
+        return _step_engineering_jacobian(self, machine, row, samples, incoming, controls, convert)
+
+    def _evaluate(self, machine, row, samples, incoming=None, controls=None, convert=None):
+        return _evaluate_engineering(
+            self, machine, row, samples, incoming, controls, convert, law_basis
+        )
 
     def _validate(self, machine: Machine, blade: BladeRow) -> None:
         if self.min_thickness_m or any(any(getattr(self, k).values) for k in _LAWS):
@@ -282,393 +382,6 @@ class Modification(_SampleModifier):
 
 
 EngineeringModifier = Modification
-
-
-@lru_cache(maxsize=96)
-def _section_stream(row: BladeRow, span: float) -> StreamSurface:
-    domain = (
-        max(w.points[0, 0] for w in row.walls.values()),
-        min(w.points[-1, 0] for w in row.walls.values()),
-    )
-    return _row_meridian(row, span, domain)
-
-
-class _MeridianFamily:
-    """Piecewise conical stream integrals at each point's actual physical span.
-
-    The local segment integral and inverse are analytic. For dense imported walls
-    the cumulative integral at each upstream vertex is smooth in span. Interpolate
-    these constants on Chebyshev nodes, checking interleaved nodes before use.
-    """
-
-    def __init__(self, blade, eta):
-        hub, tip = blade.hub, blade.casing
-        lo = max(hub.points[0, 0], tip.points[0, 0])
-        hi = min(hub.points[-1, 0], tip.points[-1, 0])
-        knots = np.union1d(hub.points[:, 0], tip.points[:, 0])
-        self.z = knots[(knots >= lo) & (knots <= hi)]
-        self.h, self.t = hub(self.z), tip(self.z)
-        emin, emax = eta.min(), eta.max()
-        positive = (
-            np.minimum(self.h + emin * (self.t - self.h), self.h + emax * (self.t - self.h)) > 0
-        )
-        if not positive.any() or not positive[np.argmax(positive) :].all():
-            raise GeometryError("Supply continuous positive-radius blade meridians.")
-        self.z, self.h, self.t = self.z[positive], self.h[positive], self.t[positive]
-        self.eta = eta
-        self.indices = np.arange(len(eta))
-        self.weights = None
-        if len(eta) * len(self.z) < 300_000:
-            self.table = self._integrals(eta)
-            return
-
-        def table(n):
-            x = -np.cos(np.pi * np.arange(n + 1) / n)
-            return self._integrals(emin + (x + 1) / 2 * (emax - emin))
-
-        u = 2 * (eta - emin) / (emax - emin) - 1
-        n = 8
-        coarse = table(n)
-        while n <= 128:
-            fine = table(2 * n)
-            mid = -np.cos(np.pi * (np.arange(n) + 0.5) / n)
-            # Limit peak temporary storage on densely sampled walls.
-            error = max(
-                np.max(abs(w @ coarse - fine[2 * i + 1]))
-                for i, w in enumerate(self._weights(mid, n))
-            )
-            if error < 5e-14 * max(1.0, np.max(fine)):
-                self.table = fine
-                self.weights = self._weights(u, 2 * n)
-                return
-            n *= 2
-            coarse = fine
-        raise GeometryError(
-            "Cannot resolve the span metric near the axis. Check the row meridians."
-        )
-
-    @staticmethod
-    def _weights(x, n):
-        nodes = -np.cos(np.pi * np.arange(n + 1) / n)
-        w = (-1.0) ** np.arange(n + 1)
-        w[[0, -1]] *= 0.5
-        diff = x[:, None] - nodes
-        hit = diff == 0
-        weights = w / np.where(hit, 1, diff)
-        weights = np.where(hit.any(axis=1)[:, None], hit, weights)
-        return weights / weights.sum(axis=1, keepdims=True)
-
-    def _integrals(self, spans):
-        radius = self.h + spans[:, None] * (self.t - self.h)
-        return meridional_distance(np.broadcast_to(self.z, radius.shape), radius, axis=1)
-
-    def _prefix(self, i):
-        if self.weights is None:
-            return self.table[self.indices, i]
-        return np.einsum("ij,ji->i", self.weights, self.table[:, i])
-
-    def _segment(self, i):
-        drh, drt = self.h[i + 1] - self.h[i], self.t[i + 1] - self.t[i]
-        r = self.h[i] + self.eta * (self.t[i] - self.h[i])
-        slope = (drh + self.eta * (drt - drh)) / (self.z[i + 1] - self.z[i])
-        return r, slope
-
-    def coordinates(self, z):
-        if np.any((z < self.z[0]) | (z > self.z[-1])):
-            raise GeometryError("Material point leaves the axial channel. Check the blade extent.")
-        i = _cells(z, self.z)
-        r, slope = self._segment(i)
-        dz = z - self.z[i]
-        return self._prefix(i) + dz * np.hypot(1, slope) / r * _log1pc(slope * dz / r)
-
-    def inverse(self, q):
-        low = np.zeros(len(q), dtype=int)
-        high = np.full(len(q), len(self.z) - 1)
-        if np.any((q < -1e-13) | (q > self._prefix(high) + 1e-13)):
-            raise GeometryError("Section leaves the axial channel. Reduce sweep or stagger.")
-        while np.max(high - low) > 1:
-            mid = (low + high) // 2
-            right = self._prefix(mid) <= q
-            low, high = np.where(right, mid, low), np.where(right, high, mid)
-        r, slope = self._segment(low)
-        metric = np.hypot(1, slope)
-        step = (q - self._prefix(low)) / metric
-        dz = r * step * _expm1c(slope * step)
-        return self.z[low] + dz
-
-
-def _wall_slope(wall, z):
-    i = _cells(z, wall.points[:, 0])
-    return (wall.points[i + 1, 1] - wall.points[i, 1]) / (wall.points[i + 1, 0] - wall.points[i, 0])
-
-
-def _normal_at(wall, x):
-    # Wall.offset uses the normalized interpolant of its vertex tangents.
-    normal = _vertex_normals(wall)
-    z = wall.points[:, 0]
-    i = _cells(x, z)
-    slope = (normal[i + 1] - normal[i]) / (z[i + 1] - z[i])[..., None]
-    v = normal[i] + (x - z[i])[..., None] * slope
-    length = np.linalg.norm(v, axis=-1, keepdims=True)
-    n = v / length
-    return n, (slope - n * np.sum(n * slope, axis=-1, keepdims=True)) / length
-
-
-@lru_cache(maxsize=8)
-def _vertex_normals(wall):
-    t = np.gradient(wall.points, axis=0)
-    t /= np.linalg.norm(t, axis=1)[:, None]
-    return np.stack((-t[:, 1], t[:, 0]), axis=-1)
-
-
-def _feet(wall, edges, gap, sign):
-    """Axial normal feet on the original wall and their metal-z derivatives."""
-    feet = edges.copy()
-    for _ in range(12):
-        n, dn = _normal_at(wall, feet)
-        derivative = 1 + sign * gap * dn[:, 0]
-        if np.any(derivative <= 0):
-            raise GeometryError("The endwall normal offset folds. Reduce the clearance.")
-        residual = feet + sign * gap * n[:, 0] - edges
-        if np.max(abs(residual)) < 4 * np.finfo(float).eps:
-            return feet, 1 / derivative
-        feet -= residual / derivative
-    raise GeometryError("Cannot locate the clearance normal feet. Check the endwall slope.")
-
-
-def _tapers(blade):
-    for i, (name, gap, sign) in enumerate(
-        (("hub", blade.hub_gap_m, 1), ("shroud", blade.tip_gap_m, -1))
-    ):
-        if gap is not None and gap[0] != gap[1]:
-            yield i, name, np.asarray(gap), sign
-
-
-class _EdgeCurve:
-    """One LE/TE trace and its intersection with a specified constant-gap wall."""
-
-    def __init__(self, blade, wall, side, end):
-        self.surface, self.wall = blade.surface, wall
-        self.u = float(end)
-        self.side = side
-        self.span = self.surface.span
-        self.limits = blade.span_limits
-        self.basis = make_interp_spline(
-            self.span, np.eye(len(self.span)), k=min(3, len(self.span) - 1)
-        )
-        nc = len(self.surface.chord)
-        self.ids = (SIDES.index(side) * len(self.span) + np.arange(len(self.span))) * nc
-        self.ids += end * (nc - 1)
-
-    def intersect(self, delta):
-        # The edge is an exact restriction of the displacement spline. Only
-        # these span ordinates can influence its intersection and its derivative.
-        d = delta[self.ids]
-
-        def point(s, derivative=False):
-            inner = np.clip(s, self.span[0], self.span[-1])
-            dw = self.basis(inner, nu=1)
-            w = dw if derivative else self.basis(inner) + (s - inner) * dw
-            p = self.surface.evaluate(self.side, s, self.u, ds=int(derivative)) + w @ d
-            return p, w
-
-        def residual(s):
-            p, _ = point(s)
-            return np.hypot(*p[:2]) - self.wall(p[2])
-
-        lo, hi = self.limits
-        fl, fh = residual(lo), residual(hi)
-        if fl > 1e-11 or fh < -1e-11 or fh <= fl:
-            raise GeometryError("Moved edge misses its normal clearance. Extend the material span.")
-        s = lo if fl >= 0 else hi if fh <= 0 else brentq(residual, lo, hi, xtol=2e-15)
-        p, w = point(s)
-        tangent, _ = point(s, True)
-        normal = np.r_[p[:2] / np.hypot(*p[:2]), -_wall_slope(self.wall, p[2])]
-        cross = normal @ tangent
-        if cross <= 0:
-            raise GeometryError("The material edge folds across its clearance wall. Reduce motion.")
-        grad = w[:, None] * ([0, 0, 1] - tangent[2] / cross * normal)
-        return p[2], (self.ids, grad)
-
-
-def _offset_anchors(outer, trim, gap, sign):
-    # Locate the last vertex on the LE plateau and the first on the TE plateau.
-    # Wall.offset retains these breakpoints exactly, even on a two-point wall.
-    # Imported rows can use the untrimmed section's edge as the original anchor.
-    metal = trim.points[1:-1]
-    anchors = []
-    for j, width in enumerate(gap):
-        z = metal[:, 0]
-        foot = z.copy()
-        for _ in range(12):
-            n, dn = _normal_at(outer, foot)
-            step = (foot + sign * width * n[:, 0] - z) / (1 + sign * width * dn[:, 0])
-            foot -= step
-            if np.max(abs(step)) < 5e-15:
-                break
-        foot = np.clip(foot, *outer.points[[0, -1], 0])
-        n, _ = _normal_at(outer, foot)
-        projected = np.column_stack((foot, outer(foot))) + sign * width * n
-        on = np.flatnonzero(
-            np.linalg.norm(projected - metal, axis=-1)
-            <= 32 * np.finfo(float).eps * max(1, np.max(abs(metal)))
-        )
-        if not len(on):
-            raise GeometryError("Cannot locate tapered clearance anchors. Use Wall.offset.")
-        anchors.append(foot[on[-1] if j == 0 else on[0]])
-    if anchors[0] >= anchors[1]:
-        raise GeometryError("Use distinct ordered LE and TE clearance anchors.")
-    return np.array(anchors)
-
-
-class _Taper:
-    def __init__(self, blade, outer, name, gap, sign):
-        self.outer, self.name, self.gap, self.sign = outer, name, gap, sign
-        self.anchor = _offset_anchors(outer, blade.walls[name], gap, sign)
-        self.traces = []
-        for j, width in enumerate(gap):
-            wall = outer.offset((width, width), self.anchor, sign)
-            sides = SIDES if j and blade.te_type == "cut" else ("suction",)
-            self.traces.append([_EdgeCurve(blade, wall, s, j) for s in sides])
-        zeros = np.zeros((sum(a.size for a in blade.surface.samples.values()) // 3, 3))
-        self.reference, _ = self._project(zeros)
-
-    def _project(self, delta):
-        values = [[trace.intersect(delta) for trace in end] for end in self.traces]
-        z = np.array([np.mean([v[0] for v in end]) for end in values])
-        feet, df = _feet(self.outer, z, self.gap, self.sign)
-        gradients = [
-            [(ids, g * (k / len(end))) for _, (ids, g) in end]
-            for end, k in zip(values, df, strict=True)
-        ]
-        return feet, gradients
-
-    def moved(self, delta):
-        feet, grad = self._project(delta)
-        return self.anchor + (feet - self.reference), grad
-
-
-@lru_cache(maxsize=8)
-def _clearances(machine, row):
-    blade = machine.rows[row]
-    return tuple(
-        _Taper(blade, machine.walls[name], name, gap, sign) for _, name, gap, sign in _tapers(blade)
-    )
-
-
-def _retrim(machine, row, blade, delta):
-    tapers = _clearances(machine, row)
-    if not tapers:
-        return blade
-    d = np.concatenate([delta[s].reshape(-1, 3) for s in SIDES])
-    walls = blade.walls.copy()
-    for taper in tapers:
-        feet, _ = taper.moved(d)
-        if np.max(abs(feet - taper.anchor)) > 4 * np.finfo(float).eps:
-            walls[taper.name] = taper.outer.offset(tuple(taper.gap), feet, taper.sign)
-    return replace(blade, walls=walls)
-
-
-class _TaperedWall:
-    """Offset polyline and exact derivatives with respect to its two normal feet."""
-
-    def __init__(self, outer, gap, sign, feet):
-        self.wall = outer.offset(tuple(gap), feet, sign)
-        x = np.union1d(outer.points[:, 0], feet)
-        if len(x) + 2 != len(self.wall.points):
-            raise GeometryError("Keep the moving blade edges inside the outer wall interval.")
-        n, dn = _normal_at(outer, x)
-        t = (x - feet[0]) / np.diff(feet)[0]
-        active = (0 < t) & (t < 1)
-        dw = np.stack((t - 1, -t), axis=-1) * (active * np.diff(gap)[0] / np.diff(feet)[0])[:, None]
-        # Velocity of each (z,r) vertex with respect to each foot position.
-        vel = sign * n[:, :, None] * dw[:, None, :]
-        for j, v in enumerate(feet):
-            i = np.searchsorted(x, v)
-            vel[i, :, j] = [1, _wall_slope(outer, v)] + sign * gap[j] * dn[i]
-        p = self.wall.points[1:-1]
-        pad = []
-        for a, b in ((0, 1), (-1, -2)):
-            d = p[a] - p[b]
-            size = np.linalg.norm(d)
-            unit = d / size
-            dv = vel[a] - vel[b]
-            pad.append(vel[a] + 10 * max(gap) / size * (dv - unit[:, None] * (unit @ dv)))
-        self.velocity = np.concatenate((pad[0][None], vel, pad[1][None]))
-
-    def radius_derivative(self, z):
-        x = self.wall.points[:, 0]
-        i = _cells(z, x)
-        t = (z - x[i]) / (x[i + 1] - x[i])
-        vel = (1 - t)[:, None, None] * self.velocity[i] + t[:, None, None] * self.velocity[i + 1]
-        return vel[:, 1] - _wall_slope(self.wall, z)[:, None] * vel[:, 0]
-
-
-def _transport_clearances(machine, row, xyz, eta, z, radius, ex, ey, rp=None, zp=None, ap=None):
-    """Transport the trim through the actual moved metal/normal-wall intersections."""
-    tapers = _clearances(machine, row)
-    if not tapers:
-        return radius, rp
-    blade = machine.rows[row]
-    anchors = np.concatenate([t.anchor for t in tapers])
-    feet = anchors.copy()
-    # The material ends may extend past the trim. Locate the physical edge
-    # using the moved spline, including the effect of the new trim on that spline.
-    for _ in range(20):
-        r = radius.copy()
-        offsets = []
-        walls = blade.walls.copy()
-        for j, taper in enumerate(tapers):
-            pair = feet[2 * j : 2 * j + 2]
-            offset = _TaperedWall(taper.outer, taper.gap, taper.sign, pair)
-            blend = 1 - eta if taper.name == "hub" else eta
-            old = blade.walls[taper.name]
-            walls[taper.name] = offset.wall
-            if np.any(pair != taper.anchor):
-                r += blend * (offset.wall(z) - old(z))
-            offsets.append((offset, blend, old))
-        if np.any(r <= 0) or np.any(walls["shroud"](z) <= walls["hub"](z)):
-            raise GeometryError("Trimmed meridians reach the axis or cross. Reduce the motion.")
-        delta = np.column_stack((r * ex, r * ey, z)) - xyz
-        moved = [t.moved(delta) for t in tapers]
-        newfeet = np.concatenate([item[0] for item in moved])
-        if np.max(abs(newfeet - feet)) <= 4 * np.finfo(float).eps:
-            break
-        feet = newfeet
-    else:
-        raise GeometryError("Tapered clearance intersections did not settle. Reduce the increment.")
-    if rp is None:
-        return r, None
-
-    # Implicit chain rule for the two moving normal feet per tapered wall.
-    # F(p,b) is the foot of the metal cut when its trim anchors are b.
-    # db/dp = (I - dF/db)^(-1) dF/dp.
-    rb = np.column_stack(
-        [blend[:, None] * offset.radius_derivative(z) for offset, blend, _ in offsets]
-    )
-    for offset, blend, old in offsets:
-        rp += (blend * (_wall_slope(offset.wall, z) - _wall_slope(old, z)))[:, None] * zp
-    fb = np.zeros((len(feet), len(feet)))
-    fp = np.zeros((len(feet), rp.shape[1]))
-    gradients = [edge for _, ends in moved for edge in ends]
-    for j, edge in enumerate(gradients):
-        for ids, grad in edge:
-            gx, gy, gz = grad.T
-            gr = gx * ex[ids] + gy * ey[ids]
-            ga = r[ids] * (gy * ex[ids] - gx * ey[ids])
-            fb[j] += gr @ rb[ids]
-            fp[j] += gr @ rp[ids] + ga @ ap[ids] + gz @ zp[ids]
-    try:
-        db = np.linalg.solve(np.eye(len(feet)) - fb, fp)
-    except np.linalg.LinAlgError as exc:
-        raise GeometryError(
-            "Tapered trim sensitivity is singular. Check the edge crossing."
-        ) from exc
-    return r, rp + rb @ db
-
-
-class _FixedTrimMachine(Machine):
-    """Intermediate material geometry before the composite's shared trim transport."""
 
 
 class _MaterialView(BladeSurface):
@@ -744,46 +457,36 @@ class CompositeModifier(_SampleModifier):
                 yield step
 
     def _delta(self, machine: Machine, row: int, samples: Section) -> Section:
-        steps = tuple(self._ordered())
-        if not steps:
-            return _zero(samples)
-        if len(steps) == 1:
-            return steps[0].displacement(machine, row=row)
-        blade = machine.rows[row]
-        current = _FixedTrimMachine(
-            machine.name, machine.walls, machine.rows, machine.metadata, machine._input_sections
+        return self._run(machine, row, samples)[0]
+
+    def surface_jacobian(self, machine: Machine, *, row: int = 0) -> NDArray | None:
+        """Differentiate material XYZ (m) in the concatenated order of step controls.
+
+        Each step uses the column convention of its own surface Jacobian.
+        Return None when the complete chain cannot be differentiated.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> composite = CompositeModifier([Modification(lean=SpanLaw.constant(0.001))])
+        >>> composite.surface_jacobian(load("rotor37")).shape[1]
+        1
+        """
+        _, matrix = self._delta_and_jacobian(machine, row, _samples(machine, row))
+        return matrix if matrix is not None and np.isfinite(matrix).all() else None
+
+    def _delta_and_jacobian(self, machine, row, samples, step_jac_fn=None, tangent=None):
+        if step_jac_fn is None:
+            from ._modifier_binding import _native_composite_jacobian
+
+            return _native_composite_jacobian(self, machine, row, samples)
+
+        return self._run(machine, row, samples, step_jac_fn, tangent)
+
+    def _run(self, machine, row, samples, step_jac_fn=None, tangent=None):
+        return _run_composite(
+            tuple(self._ordered()), machine, row, samples, step_jac_fn, tangent, _MaterialView
         )
-        total = _zero(samples)
-        xyz = samples
-        for step in steps:
-            delta = step.displacement(current, row=row)
-            if set(delta) != set(SIDES) or any(
-                np.shape(delta[s]) != samples[s].shape or not np.isfinite(delta[s]).all()
-                for s in SIDES
-            ):
-                raise GeometryError(
-                    "Supply finite Cartesian increments on both original material grids."
-                )
-            if not any(np.any(d) for d in delta.values()):
-                continue
-            for s in SIDES:
-                total[s] += delta[s]
-            xyz = {s: samples[s] + total[s] for s in SIDES}
-            view = _MaterialView(blade.surface, xyz, total)
-            current = _with_row(current, row, replace(blade, surface=view))
-        if any(np.any(a) for a in total.values()) and any(_tapers(blade)):
-            p = np.concatenate([xyz[s].reshape(-1, 3) for s in SIDES])
-            base = np.concatenate([samples[s].reshape(-1, 3) for s in SIDES])
-            z = p[:, 2]
-            r = np.hypot(p[:, 0], p[:, 1])
-            ex, ey = p[:, 0] / r, p[:, 1] / r
-            eta = (r - blade.hub(z)) / (blade.casing(z) - blade.hub(z))
-            moved, _ = _transport_clearances(machine, row, base, eta, z, r, ex, ey)
-            dr = moved - r
-            correction = np.column_stack((dr * ex, dr * ey, np.zeros_like(dr)))
-            for s, c in zip(SIDES, np.split(correction, 2), strict=True):
-                total[s] += c.reshape(total[s].shape)
-        return total
 
     def _validate(self, machine: Machine, blade: BladeRow) -> None:
         # Combine the inherited engineering thickness checks on the finished row.
@@ -855,331 +558,3 @@ class CompositeModifier(_SampleModifier):
                 except (ValueError, TypeError) as exc:
                     raise SettingsError(f"Supply valid constructor arguments for {tag!r}.") from exc
         return cls(result)
-
-
-class _MaterialMap:
-    """Transport each material vertex on its own axisymmetric stream surface."""
-
-    def __init__(self, machine, row, samples):
-        self.machine = machine
-        self.row = row
-        self.blade = machine.rows[row]
-        self.samples = samples
-        self.theta = _angles(samples)
-        self.shape = samples["pressure"].shape[:-1]
-        self.xyz = np.concatenate([samples[s].reshape(-1, 3) for s in SIDES])
-        self.z = self.xyz[:, 2]
-        self.r = np.hypot(self.xyz[:, 0], self.xyz[:, 1])
-        if np.any(self.r <= 0):
-            raise GeometryError("Supply positive material radii for stream-aligned motion.")
-        h, t = self.blade.hub(self.z), self.blade.casing(self.z)
-        if np.any(t <= h):
-            raise GeometryError("Use a channel with the casing above the hub.")
-        self.e = (self.r - h) / (t - h)
-        self.eta = self._split(self.e)
-        self.family = _MeridianFamily(self.blade, self.e)
-        self.q0 = self.family.coordinates(self.z)
-        self.q = self._split(self.q0)
-
-    def _split(self, array):
-        return dict(zip(SIDES, array.reshape(2, *self.shape, *array.shape[1:]), strict=True))
-
-    def _flat(self, values):
-        n = len(self.shape)
-        return np.concatenate([np.reshape(values[s], (-1, *values[s].shape[n:])) for s in SIDES])
-
-    def _state(self, dq, dt, dq_dp=None, dt_dp=None):
-        q, a = self._flat(dq), self._flat(dt)
-        z = self.family.inverse(self.q0 + q)
-        z = np.where(q == 0, self.z, z)
-        if np.any(self.blade.casing(z) <= self.blade.hub(z)):
-            raise GeometryError("The moved section reaches a closed channel. Reduce the motion.")
-        jac = dq_dp is not None
-        ap = self._flat(dt_dp) if jac else None
-        r = self.r.copy()
-        slope = np.zeros_like(r)
-        for wall, blend in ((self.blade.hub, 1 - self.e), (self.blade.casing, self.e)):
-            r += blend * (wall(z) - wall(self.z))
-            if jac:
-                slope += blend * _wall_slope(wall, z)
-        zp = (r / np.hypot(1, slope))[:, None] * self._flat(dq_dp) if jac else None
-        rp = slope[:, None] * zp if jac else None
-        # Rotate the original vector with a cancellation-free cosine increment.
-        ux, uy = self.xyz[:, 0] / self.r, self.xyz[:, 1] / self.r
-        c, s = np.cos(a), np.sin(a)
-        ex, ey = c * ux - s * uy, c * uy + s * ux
-        if not isinstance(self.machine, _FixedTrimMachine):
-            r, rp = _transport_clearances(
-                self.machine, self.row, self.xyz, self.e, z, r, ex, ey, rp, zp, ap
-            )
-        if jac:
-            xp = ex[:, None] * rp - (r * ey)[:, None] * ap
-            yp = ey[:, None] * rp + (r * ex)[:, None] * ap
-            return np.stack((xp, yp, zp), axis=1).reshape(-1, zp.shape[1])
-        dr = r - self.r
-        cm1 = -2 * np.sin(a / 2) ** 2
-        dx = dr * ex + self.r * (cm1 * ux - s * uy)
-        dy = dr * ey + self.r * (s * ux + cm1 * uy)
-        return self._split(np.stack((dx, dy, z - self.z), axis=-1))
-
-    def deform(self, dq, dt):
-        return self._state(dq, dt)
-
-    def jacobian(self, dq, dt, dq_dp, dt_dp):
-        return self._state(dq, dt, dq_dp, dt_dp)
-
-
-@lru_cache(maxsize=3)
-def _reference_map(machine, row):
-    return _MaterialMap(machine, row, _samples(machine, row))
-
-
-def _material_map(machine, row, samples):
-    if all(machine.rows[row].surface.samples[s] is samples[s] for s in SIDES):
-        return _reference_map(machine, row)
-    return _MaterialMap(machine, row, samples)
-
-
-def _cells(x: NDArray, knots: NDArray) -> NDArray:
-    return np.clip(np.searchsorted(knots, x, side="right") - 1, 0, len(knots) - 2)
-
-
-def _angles(cuts: Section) -> Section:
-    angles = {
-        side: np.unwrap(np.unwrap(np.arctan2(xyz[..., 1], xyz[..., 0]), axis=1), axis=0)
-        for side, xyz in cuts.items()
-    }
-    # The named sides share the leading-edge seam, even if they cross the atan2 branch.
-    delta = angles["suction"][0, 0] - angles["pressure"][0, 0]
-    angles["suction"] -= 2 * np.pi * np.rint(delta / (2 * np.pi))
-    return angles
-
-
-def _ring(section: Section) -> NDArray:
-    return np.concatenate((section["pressure"], section["suction"][:0:-1]))
-
-
-def _stacking_point(ring: NDArray, stacking: Stacking) -> NDArray:
-    if stacking == "centroid":
-        p = ring - ring[0]
-        nxt = np.roll(p, -1, axis=0)
-        cross = _cross(p, nxt)
-        if abs(cross.sum()) <= 64 * np.finfo(float).eps * np.ptp(p[:, :2], axis=0).prod():
-            raise GeometryError("Section has zero area; use closed, nondegenerate metal.")
-        return ring[0] + (cross @ (p + nxt)) / (3 * cross.sum())
-    le, te = ring[np.argmin(ring[:, 0])], ring[np.argmax(ring[:, 0])]
-    if stacking == "le":
-        return le
-    if stacking == "te":
-        return te
-    return le + stacking * (te - le)
-
-
-def _cross(a: NDArray, b: NDArray) -> NDArray:
-    return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
-
-
-def _ray_bounds(
-    ring: NDArray,
-    origins: NDArray,
-    directions: NDArray,
-) -> tuple[NDArray, NDArray]:
-    """Return all signed distances where the lines intersect the section polygon."""
-    segment = np.roll(ring, -1, axis=0) - ring
-    relative = ring[None, :, :] - origins[:, None, :]
-    det = _cross(directions[:, None, :], segment)
-    transverse = np.divide(
-        _cross(relative, directions[:, None, :]),
-        det,
-        out=np.full_like(det, np.nan),
-        where=det != 0,
-    )
-    along = np.divide(
-        _cross(relative, segment),
-        det,
-        out=np.full_like(det, np.nan),
-        where=(det != 0) & (transverse >= 0) & (transverse <= 1),
-    )
-    return along, transverse
-
-
-class _CamberSplit:
-    """Local normal-projection split of a sampled profile.
-
-    NACA TR 824, Fig. 1, defines thickness ordinates normal to the mean line.
-    Seed the inverse estimate with opposite-side midpoints on meridional cuts.
-    The projection keeps the original correspondence of surface points.
-    """
-
-    def __init__(self, ring: NDArray) -> None:
-        le, te = ring[np.argmin(ring[:, 0])], ring[np.argmax(ring[:, 0])]
-        self.origin = le
-        self.length = te[0] - le[0]
-        if self.length <= 0:
-            raise GeometryError("Section has zero conformal chord; check the baseline metal.")
-        self.ring = (ring - le) / self.length
-        # Avoid endpoint singularities in the thickness of a rounded nose.
-        fraction = np.unique(np.r_[np.linspace(0.01, 0.99, 99), 0.005, 0.995])
-        origins = np.column_stack((fraction, np.zeros_like(fraction)))
-        hits, _ = _ray_bounds(self.ring, origins, np.tile((0, 1), (len(origins), 1)))
-        if np.any(np.sum(np.isfinite(hits), axis=1) < 2):
-            raise GeometryError("Cannot split camber and thickness; check the closed section.")
-        mean = (np.nanmax(hits, axis=1) + np.nanmin(hits, axis=1)) / 2
-        seed_x = np.r_[0, fraction, 1]
-        seed_y = np.r_[0, mean, (te[1] - le[1]) / self.length]
-        self.camber = CubicSpline(seed_x, seed_y)
-
-    def edge_slope(self, end: int, extent: float) -> float:
-        """Use the BFM blade-body stations, contracting them for a shorter support."""
-        inward = 1 - 2 * end
-        local = inward * _BODY_STATIONS * min(1, extent / 0.25)
-        return float(np.polynomial.polynomial.polyfit(local, self.camber(end + local), 2)[1])
-
-    def decompose(self, points: NDArray) -> tuple[NDArray, NDArray]:
-        """Return local orthogonal feet and the original offsets in conformal coordinates."""
-        scaled = (points - self.origin) / self.length
-        grid = np.linspace(0, 1, 257)
-        candidates = np.column_stack((grid, self.camber(grid)))
-        _, index = cKDTree(candidates).query(scaled)
-        x = grid[index]
-        for _ in range(5):
-            dy = self.camber(x) - scaled[:, 1]
-            slope = self.camber(x, 1)
-            gradient = x - scaled[:, 0] + dy * slope
-            curvature = 1 + slope**2 + dy * self.camber(x, 2)
-            step = gradient / np.maximum(curvature, 1)
-            x = np.clip(x - np.clip(step, -0.025, 0.025), 0, 1)
-        feet = self.origin + self.length * np.column_stack((x, self.camber(x)))
-        return feet, points - feet
-
-    def thickness(self, fraction: NDArray) -> NDArray:
-        """Measure the nearest two polygon intersections along each camber normal."""
-        camber = self.camber(fraction)
-        slope = self.camber(fraction, 1)
-        directions = np.column_stack((-slope, np.ones_like(slope))) / np.hypot(1, slope)[:, None]
-        origins = np.column_stack((fraction, camber))
-        hits, _ = _ray_bounds(self.ring, origins, directions)
-        lower = np.max(np.where(hits < 0, hits, -np.inf), axis=1)
-        upper = np.min(np.where(hits > 0, hits, np.inf), axis=1)
-        return self.length * (upper - lower)
-
-
-def _edge_shear(
-    q: NDArray,
-    edge: float,
-    width: float,
-    inward: int,
-    slope: float,
-    change: float,
-) -> NDArray:
-    angle = np.arctan(slope) + change
-    if np.any(abs(angle) >= np.pi / 2):
-        raise GeometryError("Recamber makes the metal angle leave (-pi/2, pi/2); reduce the law.")
-    x = inward * (q - edge) / width
-    # Integrate the slope increment from the unchanged interior towards the edge.
-    # The plateau contains the blade-body angle stations. The tail is the integral
-    # of the complementary quintic fade, Perlin (2002), doi:10.1145/566654.566636.
-    v = np.clip((1 - x) / 0.4, 0, 1)
-    integral = np.maximum(0.6 - x, 0) + 0.4 * v**4 * (2.5 - 3 * v + v**2)
-    return -inward * width * (np.tan(angle) - slope) * integral
-
-
-def _shape_increment(settings, section, pivot, increments):
-    _, _, stagger, dle, dte, scale = increments
-    if scale <= -1:
-        raise GeometryError("Thickness factor 1 + thickness_scale must be positive.")
-    split = _CamberSplit(_ring(section)) if scale or dle or dte else None
-    c, s = -2 * np.sin(stagger / 2) ** 2, np.sin(stagger)
-    changes = {}
-    for side, points in section.items():
-        delta = np.zeros_like(points)
-        if split is not None:
-            if scale:
-                _, thickness = split.decompose(points)
-                delta += scale * thickness
-            for end, (extent, angle) in enumerate(
-                ((settings.le_extent, dle), (settings.te_extent, dte))
-            ):
-                if angle:
-                    edge = split.origin[0] + end * split.length
-                    delta[:, 1] += _edge_shear(
-                        points[:, 0] + delta[:, 0],
-                        edge,
-                        extent * split.length,
-                        1 - 2 * end,
-                        split.edge_slope(end, extent),
-                        angle,
-                    )
-        lever = points + delta - pivot
-        delta += np.column_stack(
-            (c * lever[:, 0] - s * lever[:, 1], s * lever[:, 0] + c * lever[:, 1])
-        )
-        changes[side] = delta.T
-    return changes
-
-
-def _self_intersects(ring: NDArray) -> bool:
-    # Discard coincident adjacent vertices at rounded or closed seams.
-    eps = 64 * np.finfo(float).eps * np.max(np.ptp(ring, axis=0))
-    ring = ring[np.linalg.norm(ring - np.roll(ring, 1, axis=0), axis=1) > eps]
-    if len(ring) < 3:
-        return True
-    tip = np.roll(ring, -1, axis=0)
-    low, high = np.minimum(ring, tip), np.maximum(ring, tip)
-    overlap = (
-        (low[:, None, 0] <= high[None, :, 0])
-        & (low[None, :, 0] <= high[:, None, 0])
-        & (low[:, None, 1] <= high[None, :, 1])
-        & (low[None, :, 1] <= high[:, None, 1])
-    )
-    i, j = np.where(np.triu(overlap, k=2))
-    keep = (i != 0) | (j != len(ring) - 1)
-    a, b, c, d = ring[i[keep]], tip[i[keep]], ring[j[keep]], tip[j[keep]]
-    return bool(
-        np.any(
-            (_cross(b - a, c - a) * _cross(b - a, d - a) <= 0)
-            & (_cross(d - c, a - c) * _cross(d - c, b - c) <= 0)
-        )
-    )
-
-
-def _validate_section(section: Section, stream: StreamSurface, minimum: float) -> None:
-    ring = _ring(section)
-    if _self_intersects(ring):
-        raise GeometryError("Modified section self-intersects; reduce the shape increments.")
-    _stacking_point(ring, "centroid")
-    split = _CamberSplit(ring)
-    fraction = np.linspace(0.05, 0.95, 21)
-    z = stream.z_at_mprime(split.origin[0] + split.length * fraction)
-    thickness = split.thickness(fraction) * np.interp(z, stream.z, stream.r)
-    if not np.all(np.isfinite(thickness) & (thickness > 0) & (thickness >= minimum)):
-        raise GeometryError(
-            f"Section minimum normal thickness does not meet {minimum:.6g} m; "
-            "reduce recamber or increase the thickness scale."
-        )
-
-
-def _validate_row(
-    machine: Machine,
-    row: BladeRow,
-    span: NDArray,
-    chord: NDArray,
-    minimum: float,
-) -> None:
-    cuts = {s: span_cut(row, s, chord[None, :], span[:, None])[0] for s in SIDES}
-    angles = _angles(cuts)
-    tolerance_m = 1e-11  # Match the existing span-cut boundary bracket tolerance.
-    for side, xyz in cuts.items():
-        z, r = xyz[..., 2], np.hypot(xyz[..., 0], xyz[..., 1])
-        if np.any(r < machine.hub(z) - tolerance_m) or np.any(r > machine.shroud(z) + tolerance_m):
-            raise GeometryError(f"{row.name}/{side}: fitted section leaves the physical channel.")
-    for i, eta in enumerate(span):
-        try:
-            stream = _section_stream(row, float(eta))
-            section = {
-                s: np.column_stack((stream.coordinates(cuts[s][i, :, 2])[1], angles[s][i]))
-                for s in SIDES
-            }
-            _validate_section(section, stream, minimum)
-        except GeometryError as exc:
-            raise GeometryError(f"{row.name}, fitted span {eta:.6f}: {exc}") from exc

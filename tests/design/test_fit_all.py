@@ -7,11 +7,13 @@ import matplotlib
 import numpy as np
 import pytest
 import yaml
+from design.test_vector_doe import BUILD, _duct
 
 from paraturbo.cases import load
-from paraturbo.design.families import compare_families
-from paraturbo.design.section import Parabola, Section, fit_section
-from paraturbo.errors import GeometryError
+from paraturbo.design.blade import DualCSTBlade
+from paraturbo.design.families import _target, compare_families
+from paraturbo.design.section import Cut, DualCSTSection, Parabola, Section, fit_section
+from paraturbo.errors import GeometryError, SettingsError
 
 matplotlib.use("Agg")
 
@@ -66,7 +68,11 @@ def test_analytical_family_diagnostics(c, t):
         load("rotor67"), families=[(c, t)], spans=[0.5], section_source="source"
     )
     (f,) = comparison.fits
-    assert f.converged
+    if c in ("CircularArc", "NACA65Mean"):
+        assert f.status == "bound_limited" and not f.converged
+        assert {"le.aspect", "te.aspect"} <= set(f.diagnostics["active_bounds"])
+    else:
+        assert f.converged
     assert np.isfinite(f.cond_j)
     assert (f.diagnostics["n_starts"] > 1) == (c == "DCP")
     for d in (f.data_to_model, f.model_to_data, f.symmetric):
@@ -84,7 +90,7 @@ def test_budget_exhaustion_is_not_convergence():
     f = fit_section(
         p, initial=replace(section, stagger=0.2), iterations=1, edge_hints=[[0, 0], [0.08, 0]]
     )
-    assert f.status == "budget_exhausted" and not f.converged
+    assert f.status == "max_iter" and not f.converged
     assert f.iterations == f.diagnostics["nfev"] == 1
 
 
@@ -187,3 +193,87 @@ def test_invalid_comparison(options):
 def test_invalid_fit_data():
     with pytest.raises(GeometryError):
         fit_section([["bad", "metres"]] * 20)
+
+
+def test_comparison_keeps_suction_widths_distinct_and_runs_dual_cst_once():
+    result = compare_families(
+        load("rotor37"),
+        spans=[0.5],
+        section_source="source",
+        families=[DualCSTSection, "dual_cst", "suction_thickness"],
+        thickness=["bspline", "dca"],
+        iterations=8,
+    )
+    assert [(r["family"], r["thickness"]) for r in result.table()] == [
+        ("DualCST", "DualCST"),
+        ("SuctionThickness+BSpline", "BSpline"),
+        ("SuctionThickness+DCA", "DCA"),
+    ]
+
+
+def test_comparison_rejects_incompatible_thickness_laws():
+    machine = DualCSTBlade(sections=DualCSTSection(te=Cut()), chord=0.07).build(_duct(), **BUILD)
+    with pytest.raises(SettingsError, match="tied CST weights"):
+        compare_families(machine, spans=[0.5], families=[(DualCSTSection, "bspline")])
+    with pytest.raises(SettingsError, match="NACA65"):
+        compare_families(machine, spans=[0.5], families=["suction_thickness"], thickness="naca65")
+
+
+@pytest.mark.parametrize("case", ["rotor67", "rotor37"])
+def test_direct_and_curvature_families_share_real_source_cut(case):
+    result = compare_families(
+        load(case),
+        spans=[0.0, 0.5, 1.0],
+        families=[DualCSTSection, "suction_thickness", "curvature_spline"],
+        section_source="source",
+        fit_joins=True,
+    )
+    records = result.table()
+    names = ["DualCST", "SuctionThickness+BSpline", "CurvatureSpline+BSpline"]
+    assert [r["family"] for r in records] == names * 3
+    for start in range(0, len(records), 3):
+        for record, fitted in zip(
+            records[start : start + 3], result.fits[start : start + 3], strict=True
+        ):
+            assert record["mean_percent"] < 0.1
+            assert record["mean_percent"] == fitted.symmetric.mean_percent
+            np.testing.assert_array_equal(fitted.points, result.fits[start].points)
+        dual, suction = records[start : start + 2]
+        assert dual["camber"] == dual["thickness"] == dual["family"] == "DualCST"
+        assert (suction["camber"], suction["thickness"]) == ("SuctionThickness", "BSpline")
+
+
+@pytest.mark.parametrize("slope", [0.0, 1.0])
+def test_source_cut_uses_true_meridional_length_and_local_radius(slope):
+    z = np.linspace(0.01, 0.08, 17)
+    r = 0.2 + slope * z
+    theta = np.linspace(0.04, 0.14, len(z))
+    xyz = np.column_stack((r * np.cos(theta), r * np.sin(theta), z))
+    target = _target(xyz, xyz[::-1], 0.5, 3)
+    np.testing.assert_allclose(
+        target.hints[-1], [np.ptp(z) * np.hypot(1, slope), r[-1] * np.ptp(theta)]
+    )
+
+
+def test_clipped_exit_thickness_reports_bound_limited(monkeypatch):
+    import paraturbo.design.section.fit as solver
+
+    original = solver._variables
+
+    def clipped(*args, **kw):
+        x, lo, hi, names, decode = original(*args, **kw)
+        i = names.index("te_thickness")
+        hi[i] = 0.012
+        x[i] = min(x[i], 0.0119)
+        return x, lo, hi, names, decode
+
+    monkeypatch.setattr(solver, "_variables", clipped)
+    section = DualCSTSection(te=Cut(), te_thickness=0.045, chord=0.01)
+    geometry = section.build(129)
+    fit = fit_section(
+        geometry.contour, initial="dual_cst", te=Cut, edge_hints=geometry.camber[[0, -1]]
+    )
+    assert fit.status == "bound_limited"
+    assert not fit.converged
+    assert "te_thickness" in fit.diagnostics["active_bounds"]
+    assert fit.symmetric.rms_percent > 0.01

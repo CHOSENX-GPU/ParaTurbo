@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from paraturbo.errors import SettingsError
+from paraturbo.errors import ConstraintConflictError, SettingsError
 from paraturbo.geometry._cuts import _check_endwall_separation, row_edges
 from paraturbo.geometry.meridional import _domain
 from paraturbo.grid._s2m.endwalls import radii as _radii
 from paraturbo.grid._s2m.endwalls import strengths
 from paraturbo.grid._s2m.mesh import MeridionalMesh, _check_mesh_endwalls, _single_s2m
-from paraturbo.grid._spacing import _check_cells, _edge_trace
+from paraturbo.grid._spacing import _check_cells, _edge_trace, _family_envelope, _skin_edges
 
 if TYPE_CHECKING:
     from paraturbo.fields import BladeSkins
@@ -25,14 +25,17 @@ if TYPE_CHECKING:
     from paraturbo.grid.ops.spacing import FlowConditions, GapSpacing, WallSpacing
 
 
-def _gap_layout(row, gap_cells, nodes):
+def _gap_layout(row, gap_cells, nodes, grading):
     counts = tuple(
         gap_cells if g is not None and max(g) > 0 else 0
         for g in (row.hub_gap_m, row.tip_gap_m)
     )
-    if sum(counts) + 2 > nodes - 1:
-        raise ValueError(
-            f"{row.name} needs more than {nodes} span nodes for {counts} clearance cells."
+    minimum = 3 if any(grading) else 2 if any(counts) else 1
+    required = sum(counts) + minimum + 1
+    if nodes < required:
+        raise ConstraintConflictError(
+            f"{row.name}: use at least {required} span nodes for {counts} clearance cells "
+            f"and {minimum} core cells."
         )
     return counts
 
@@ -95,9 +98,9 @@ def _mesh_annulus(
         or type(span_nodes) is not int
         or min(axial_nodes, span_nodes) < 2
     ):
-        raise ValueError("Use at least two integer nodes on each axis.")
+        raise SettingsError("Use at least two integer nodes on each axis.")
     if type(gap_cells) is not int or gap_cells < 0:
-        raise ValueError("gap_cells must be a nonnegative integer.")
+        raise SettingsError("gap_cells must be a nonnegative integer.")
     if (
         not np.isfinite([le_strength, te_strength]).all()
         or min(le_strength, te_strength) < 0
@@ -106,6 +109,7 @@ def _mesh_annulus(
     grading = strengths(hub_strength, shroud_strength, gap_cells)
     if (
         len(case.rows) == 1
+        and not case.rows[0].splitters
         and metal is not None
         and not isinstance(metal, (list, tuple))
         and not (
@@ -117,6 +121,10 @@ def _mesh_annulus(
             or start_z is not None
         )
     ):
+        if axial_nodes < 5:
+            raise ConstraintConflictError(
+                "Use at least five axial nodes for the single-row layout."
+            )
         mesh = _single_s2m(case, metal, axial_nodes=axial_nodes, span_nodes=span_nodes)
         interfaces = {
             "inlet": 0,
@@ -144,27 +152,24 @@ def _mesh_annulus(
     planes = [("inlet", np.full_like(span, start), None, None)]
     layouts = []
     for i, (row, skin) in enumerate(zip(case.rows, metals, strict=True)):
-        layout = _gap_layout(row, gap_cells, span_nodes)
+        layout = _gap_layout(row, gap_cells, span_nodes, grading)
         layouts.append(layout)
-        if skin is None:
-            cut_span = np.linspace(0, 1, 33)
+        if skin is not None and skin.blade_count != row.blade_count:
+            raise ValueError(
+                f"Wrong blade count for row {i}: expected {row.blade_count}, "
+                f"got {skin.blade_count}."
+            )
+        main_edges = None if skin is None else _skin_edges(skin)
+        cut_span = np.linspace(0, 1, 33)
+        if row.splitters:
+            le, te = _family_envelope(row, cut_span, walls, (start, end), main_edges)
+        elif main_edges is None:
             _, le, te = row_edges(row, cut_span)
-            # Edge minimisation supplies axial position. Evaluate the defining cut at this z
-            # exactly as in the forward chart instead of using its iterative root residual.
+            # Evaluate the defining cut at the exact axial station from the edge search.
             for edge in (le, te):
                 edge[:, 1] = row.radius(edge[:, 0], cut_span)
         else:
-            if skin.blade_count != row.blade_count:
-                raise ValueError(
-                    f"Wrong blade count for row {i}: expected {row.blade_count}, "
-                    f"got {skin.blade_count}."
-                )
-            xyz = skin.lower_xyz[:, [0, -1]]
-            le, te = np.moveaxis(
-                np.stack((xyz[..., 2], np.hypot(xyz[..., 0], xyz[..., 1])), axis=-1),
-                1,
-                0,
-            )
+            le, te = main_edges
         for label, pts in (("LE", le), ("TE", te)):
             z = _trace(pts, row, walls, layout, span_nodes, (start, end), grading)
             planes.append((f"row{i}.{label}", z, i, label))
@@ -196,7 +201,7 @@ def _mesh_annulus(
     labels = [p[0] for p in planes]
     counts = np.ones(len(width), dtype=int)
     if counts.sum() > axial_nodes - 1:
-        raise ValueError(
+        raise ConstraintConflictError(
             f"{len(planes)} interfaces need at least {len(planes)} axial nodes."
         )
     lengths = np.mean(width, axis=1)
@@ -363,16 +368,17 @@ def s2m(
 
     Notes
     -----
-    A one-row machine meshed with a single ``BladeSkins`` (not a list) and no other
-    control uses the three-block transfinite layout validated in 0.1.0. A list of skins,
-    several rows or any control selects the multirow layout, whose node distribution
-    differs.
+    A single-family, one-row machine meshed with a single ``BladeSkins`` and no other
+    control uses the three-block transfinite layout validated in 0.1.0. Rows with
+    secondary families, a list of skins, several rows or any control select the
+    multirow layout.
 
     Raises
     ------
+    SettingsError, ConstraintConflictError
+        Invalid node or clearance counts, or insufficient nodes for the requested layout.
     ValueError
-        Inconsistent counts, a station that crosses a swept blade edge, or a seed
-        without ``inlet_bulb``.
+        A station crosses a swept blade edge, or a seed is supplied without ``inlet_bulb``.
 
     Examples
     --------

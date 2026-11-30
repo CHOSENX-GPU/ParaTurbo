@@ -45,6 +45,97 @@ class MeridionalMesh:
     interfaces: dict | None = None
     clearance_indices: dict[str, int] | None = None
 
+    @property
+    def span_fraction(self) -> np.ndarray:
+        """Return the dimensionless spanwise arc-length fraction at every node.
+
+        Fractions increase from 0 at the hub to 1 at the casing along each
+        spanwise line, using the physical coordinates in metres.
+
+        Examples
+        --------
+        >>> z, r = np.meshgrid([0., 1.], [1., 1.25, 2.], indexing="ij")
+        >>> MeridionalMesh(z, r, 0, 1).span_fraction[0].tolist()
+        [0.0, 0.25, 1.0]
+        """
+        hub = self.wall_distances()[0]
+        return hub / hub[:, -1:]
+
+    def wall_distances(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return cumulative spanwise arc lengths from the hub and casing.
+
+        Returns
+        -------
+        hub, casing : numpy.ndarray
+            Distances in metres with the mesh shape, zero at the respective endwall.
+
+        Examples
+        --------
+        >>> z, r = np.meshgrid([0., 1.], [1., 1.25, 2.], indexing="ij")
+        >>> hub, casing = MeridionalMesh(z, r, 0, 1).wall_distances()
+        >>> hub[0].tolist(), casing[0].tolist()
+        ([0.0, 0.25, 1.0], [1.0, 0.75, 0.0])
+        """
+        steps = np.hypot(np.diff(self.z, axis=1), np.diff(self.r, axis=1))
+        zeros = np.zeros(len(steps))
+        hub = np.column_stack((zeros, np.cumsum(steps, axis=1)))
+        casing = np.column_stack((np.cumsum(steps[:, ::-1], axis=1)[:, ::-1], zeros))
+        return hub, casing
+
+    def _row_ranges(self):
+        interfaces = self.interfaces
+        gaps = self.clearance_indices or {}
+        rows = (
+            {"row0": (self.leading_index, self.trailing_index)}
+            if interfaces is None
+            else {
+                name[:-3]: (index, interfaces[name[:-3] + ".TE"])
+                for name, index in interfaces.items()
+                if name.endswith(".LE") and name[:-3] + ".TE" in interfaces
+            }
+        )
+        for name, (le, te) in rows.items():
+            yield slice(le, te + 1), gaps.get(f"{name}.hub", 0), gaps.get(
+                f"{name}.tip", self.z.shape[1] - 1
+            )
+
+    @property
+    def blade_mask(self) -> np.ndarray:
+        """Return the boolean metal-zone mask in streamwise, spanwise order.
+
+        Leading, trailing and metal-to-gap interface nodes belong to the metal.
+
+        Examples
+        --------
+        >>> z, r = np.meshgrid([0., 1., 2., 3.], [1., 2., 3.], indexing="ij")
+        >>> mesh = MeridionalMesh(z, r, 1, 2, clearance_indices={"row0.tip": 1})
+        >>> int(mesh.blade_mask.sum())
+        4
+        """
+        mask = np.zeros(self.z.shape, dtype=bool)
+        for band, lo, hi in self._row_ranges():
+            mask[band, lo : hi + 1] = True
+        return mask
+
+    @property
+    def clearance_mask(self) -> np.ndarray:
+        """Return the boolean mask of resolved gaps within the blade rows.
+
+        Metal-to-gap interface nodes and inlet, inter-row and outlet duct
+        nodes outside the rows have value False.
+
+        Examples
+        --------
+        >>> z, r = np.meshgrid([0., 1., 2., 3.], [1., 2., 3.], indexing="ij")
+        >>> mesh = MeridionalMesh(z, r, 1, 2, clearance_indices={"row0.tip": 1})
+        >>> mesh.clearance_mask[:, -1].tolist()
+        [False, True, True, False]
+        """
+        mask = np.zeros(self.z.shape, dtype=bool)
+        for band, lo, hi in self._row_ranges():
+            mask[band, :lo] = mask[band, hi + 1 :] = True
+        return mask & ~self.blade_mask
+
     def locate(self, z, r):
         """Find the cell that contains a probe and its bilinear weights.
 

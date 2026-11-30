@@ -19,15 +19,72 @@ import paraturbo
 from paraturbo import law
 from paraturbo.cases import info
 from paraturbo.design.builder import CompositeModifier, Modifier, modify
+from paraturbo.design.bumps import BSplineBump, BumpModifier
+from paraturbo.design.ffd import FFDModifier
 from paraturbo.design.modify import Modification
+from paraturbo.design.vector import DesignVector
 from paraturbo.errors import InvalidDesignError, ParaTurboError, ReadError, SettingsError
 from paraturbo.fields.inverse import project
-from paraturbo.geometry._cuts import span_cut
+from paraturbo.geometry._cuts import row_edges, span_cut
 from paraturbo.grid import GapSpacing, WallSpacing, s2m
 from paraturbo.recipes import replay
 from paraturbo.results import ResultMixin, result_record
 
 _GAUSS_NODES, _GAUSS_WEIGHTS = leggauss(8)
+
+
+def test_builder_design_vector_replays_order_and_nominal_controls(rotor37_machine):
+    machine = rotor37_machine
+    bump = BumpModifier([BSplineBump()], [1.4e-5], target="camber")
+    lattice = np.zeros((2, 2, 2, 2))
+    lattice[..., 1] = np.linspace(-0.0004, 0.0006, 8).reshape(2, 2, 2)
+    builder = (modify(machine).sweep(law.linear(0.1, 0.35), "mm")
+               .append(bump).append(FFDModifier(lattice)).lean(0.18, "deg"))
+    dv = builder.design_vector(bounds={"stage0.sweep": (-1, 1, "mm")})
+    assert dv.names[:3] == ("stage0.sweep[0]", "stage0.sweep[1]", "stage0.weights[0]")
+    assert dv.names[-1] == "stage1.lean[0]"
+    assert_allclose(dv.decode(dv.x0)[[0, 1, 2, -1]],
+                    [0.0001, 0.00035, 1.4e-5, np.deg2rad(0.18)], atol=1e-18, rtol=0)
+    nominal = builder.build(check=False)
+    assert _max_xyz_error(dv.baseline, nominal) < 1e-12
+    assert _max_xyz_error(dv.to_machine(dv.x0), nominal) < 1e-12
+    assert DesignVector.from_modifier(builder).names == dv.names
+    p = dv.decode(dv.x0)
+    p[[0, 1, 2, -1]] = [0.0003, -0.0002, 2.2e-5, 0.0021]
+    p[3] = 0.00065
+    lattice.ravel()[0] = p[3]
+    expected = (
+        modify(machine).sweep(law.linear(*p[:2]), "m")
+        .append(replace(bump, weights=[p[2]])).append(FFDModifier(lattice))
+        .lean(p[-1], "rad").build(check=False)
+    )
+    assert _max_xyz_error(dv.to_machine(dv.encode(p)), expected) < 1e-12
+
+
+@pytest.mark.parametrize(
+    ("shift", "curve", "mode"),
+    [("le_shift", "le_curve", "stretch"), ("te_shift", "te_curve", "stretch"),
+     ("sweep", "te_curve", "sweep")],
+)
+def test_replay_rejects_conflicting_edge_controls(rotor37_machine, shift, curve, mode):
+    record = modify(rotor37_machine).sweep(0.1, "mm").to_dict()
+    record["laws"][shift] = record["laws"].pop("sweep")
+    record[curve] = {"points_m": [[0.0, 0.2], [0.02, 0.3]], "mode": mode}
+    with pytest.raises(SettingsError, match=f"Split {shift} and {curve} into ordered stages"):
+        paraturbo.replay(yaml.safe_dump(record))
+
+
+@pytest.mark.parametrize("unsupported", ["curve", "callable", "forward_sweep", "dihedral"])
+def test_builder_design_vector_reports_unsupported_inputs(rotor37_machine, unsupported):
+    builder = modify(rotor37_machine)
+    if unsupported == "curve":
+        builder = builder.le_curve([[0, 0], [1, 0.001]], units="m")
+    elif unsupported == "callable":
+        builder = builder.sweep(lambda eta: eta * 0.01)
+    else:
+        builder = getattr(builder, unsupported)(hub=0.001)
+    with pytest.raises(SettingsError, match=r"stage 0|Stage 0"):
+        builder.design_vector()
 
 
 def test_spline_interpolates_and_keeps_complex_step():
@@ -180,6 +237,113 @@ def test_immutable_builder_and_yaml_replay(rotor37_machine, tmp_path):
     print(f"engineering replay maximum XYZ error: {max(errors):.3e} m")
     same = original.build(check=False)
     assert same is not rotor37_machine and same.rows[0].surface is rotor37_machine.rows[0].surface
+
+
+def test_partial_end_updates_and_explicit_clears(rotor37_machine):
+    builder = (modify(rotor37_machine).recamber(le=2, units="deg", le_extent=0.21)
+               .recamber(te=-1, units="deg", te_extent=0.31)
+               .forward_sweep(hub=0.8, units="mm").forward_sweep(casing=0.0012)
+               .dihedral(hub=3).dihedral(casing=0.02, units="rad"))
+    assert len(builder._engineering_stages) == 1
+    mod = builder._engineering()
+    assert (mod.le_extent, mod.te_extent) == (0.21, 0.31)
+    assert_allclose([mod.recamber_le(0.5), mod.recamber_te(0.5)], np.deg2rad([2, -1]))
+    assert len(builder.to_dict()["laws"]) == 6
+    cleared = builder.recamber(le=None).forward_sweep(casing=None).dihedral(hub=None)
+    assert cleared._extents == (0.21, 0.31)
+    assert set(cleared.to_dict()["laws"]) == {"recamber_te", "forward_sweep_hub", "dihedral_casing"}
+    cleared_with_extent = builder.recamber(le=None, le_extent=0.24)
+    assert "recamber_le" not in cleared_with_extent.to_dict()["laws"]
+    assert cleared_with_extent._extents == (0.24, 0.31)
+    both = modify(rotor37_machine).recamber(le=0.02, te=-0.01, extent=0.28, te_extent=0.17)
+    assert both._extents == (0.28, 0.17)
+
+
+def test_engineering_bumps_ffd_and_late_lean_replay_in_call_order(rotor37_machine):
+    original = modify(rotor37_machine)
+    bumps = [BSplineBump(chord_center=0.47)]
+    ffd = FFDModifier.from_slice_modes(rotor37_machine, twist_rad=0.012)
+    first = original.sweep(0.17, "mm").bumps(bumps, [0.00014], target="camber")
+    first = first.ffd(ffd.control_lattice)
+    builder = first.lean(0.08, "mm").camber_bump(0.04, units="mm")
+    intermediate = first.build(check=False)
+    expected = modify(intermediate).lean(0.08, "mm").camber_bump(0.04, units="mm").build(check=False)
+    data = builder.to_dict()
+    assert [stage["kind"] for stage in data["stages"]] == ["engineering", "bumps", "ffd", "engineering"]
+    assert "stages" not in first.to_dict()
+    assert Modifier.from_dict(data).to_dict() == data
+    assert _max_xyz_error(builder.build(check=False), expected) < 1e-12
+    assert _max_xyz_error(replay({**data, "check": False}), expected) < 1e-12
+    stale = modify(rotor37_machine).lean(0.08, "mm").camber_bump(0.04, units="mm")._engineering()
+    assert _max_xyz_error(expected, stale.apply(intermediate)) > 1e-10
+    with pytest.raises(SettingsError, match="Unknown top-level"):
+        replay({**data, "stgaes": data["stages"]})
+    with pytest.raises(SettingsError, match="ordered stages or top-level"):
+        replay({**data, "laws": {}})
+
+
+def test_scalar_conflicts_and_explicit_stage_boundary(rotor37_machine):
+    root = modify(rotor37_machine)
+    first = root.camber_bump(0.001, center=0.7).suction_thickness(0.01, center=0.8)
+    current = first.build(check=False)
+    second = first.camber_bump(0.0015, center=0.3).suction_thickness(0.015, center=0.2)
+    expected = (modify(current).camber_bump(0.0015, center=0.3)
+                .suction_thickness(0.015, center=0.2).build(check=False))
+    assert _max_xyz_error(second.build(check=False), expected) < 1e-12
+    assert len(second.to_dict()["stages"]) == 2
+    sealed = second.stage().thickness_shift(0.005)
+    assert len(sealed.to_dict()["stages"]) == 3
+    staged = root.recamber(le=0.01, le_extent=0.19).recamber(le=0.02, le_extent=0.24)
+    assert [entry["le_extent"] for entry in staged.to_dict()["stages"]] == [0.19, 0.24]
+    assert len(root.restagger(0.01).stacking("te").restagger(0.02).to_dict()["stages"]) == 2
+    assert len(root.le_sweep(0.001).te_sweep(0.001, preserve_stagger=True).to_dict()["stages"]) == 2
+    both = root.le_sweep(0.001, preserve_stagger=True).te_sweep(0.001, preserve_stagger=True)
+    assert set(both.to_dict()["laws"]) == {"le_shift", "te_shift"}
+
+
+@pytest.mark.parametrize("edge", ["le", "te"])
+def test_replaying_sparse_baseline_curve_has_exact_zero_drift(rotor37_machine, edge):
+    row = rotor37_machine.rows[0]
+    eta = np.array([0, 0.16, 0.36, 0.75, 1])
+    points = row_edges(row, eta, te_midline=False)[1 if edge == "le" else 2]
+    root = modify(rotor37_machine)
+    for mode in ("stretch", "sweep"):
+        curve = getattr(root, f"{edge}_curve")(1000 * points[::-1], "mm", mode=mode)
+        assert all(not np.any(d) for d in curve._engineering().displacement(rotor37_machine).values())
+        data = curve.to_dict()
+        assert f"{edge}_curve" in data and "stages" not in data
+        assert Modifier.from_dict(data).to_dict() == data
+        assert _max_xyz_error(replay({**data, "check": False}), rotor37_machine) < 1e-12
+
+
+@pytest.mark.parametrize(("edge", "index"), [("le", 1), ("te", 2)])
+def test_sparse_shifted_edge_curve_tracks_rotor37_target(rotor37_machine, edge, index):
+    row = rotor37_machine.rows[0]
+    eta = np.linspace(0, 1, 9)
+    baseline = row_edges(row, eta, te_midline=False)[index]
+    target_z = baseline[:, 0] + (0.1 + 0.05 * eta) * 1e-3
+    points = np.column_stack((target_z, row.radius(target_z, eta)))
+    builder = getattr(modify(rotor37_machine), f"{edge}_curve")(points)
+    moved = row_edges(builder.build(check=False).rows[0], eta, te_midline=False)[index]
+    assert_allclose(moved[:, 0], target_z, atol=1e-6, rtol=0)
+
+
+def test_edge_curve_validates_span_and_uses_current_geometry(rotor37_machine):
+    root = modify(rotor37_machine)
+    first = root.sweep(0.2, "mm").stage()
+    moved = first.build(check=False)
+    _, le, te = row_edges(moved.rows[0], np.linspace(0, 1, 7), te_midline=False)
+    assert _max_xyz_error(first.le_curve(le).build(check=False), moved) < 1e-12
+    with pytest.raises(SettingsError, match="one target edge curve"):
+        root.le_curve(le, mode="sweep").te_curve(te)
+    with pytest.raises(SettingsError, match="finite real"):
+        root.le_curve([[0, 0], [0, np.nan]])
+    with pytest.raises(SettingsError, match="monotone"):
+        root.le_curve(le[[0, 1, 1, -1]]).build(check=False)
+    with pytest.raises(SettingsError, match="monotone"):
+        root.le_curve(le[[0, 2, 1, -1]]).build(check=False)
+    with pytest.raises(SettingsError, match="Cover the trimmed blade span"):
+        root.le_curve(le[1:]).build(check=False)
 
 
 def test_gallimore_and_convenience_laws_build_stage35(stage35_machine):

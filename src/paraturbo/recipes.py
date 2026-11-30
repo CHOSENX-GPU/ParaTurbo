@@ -10,7 +10,13 @@ import numpy as np
 import yaml
 
 from paraturbo import cases
-from paraturbo.design.builder import CompositeModifier, Modifier, _checked, _operation_from_record
+from paraturbo.design.builder import (
+    _STAGE_KEYS,
+    CompositeModifier,
+    Modifier,
+    _checked,
+    _operation_from_record,
+)
 from paraturbo.design.checks import _check_limits
 from paraturbo.errors import ParaTurboError, ReadError, SettingsError
 from paraturbo.geometry import load
@@ -49,7 +55,7 @@ def _validate_recipe_keys(data: Mapping, kind: str) -> None:
     else:
         allowed.update(("row", "limits"))
         if kind in ("engineering", "modify") and "settings" not in data:
-            allowed.update(("stacking", "le_extent", "te_extent", "laws", "operations"))
+            allowed.update((*_STAGE_KEYS, "operations", "stages"))
         elif kind == "composite":
             allowed.add("operations")
         elif kind in ("bumps", "ffd") and "settings" not in data:
@@ -147,7 +153,8 @@ def replay(recipe_or_path: Mapping | str | Path) -> Machine | MeridionalMesh | B
 
     The recipe names a `kind` and a baseline. Modifier recipes accept a
     zero-based `row`, a boolean `check`, and named check `limits`.
-    Engineering recipes use `Modifier.to_dict()` records.
+    Engineering recipes use `Modifier.to_dict()` records, with either leading
+    engineering laws and trailing operations or an ordered `stages` sequence.
     Bump and FFD recipes carry constructor `args`/`kwargs` or `settings`.
     Composite recipes contain ordered `operations`. S2m recipes pass `settings`
     to the mesher. Geometry paths are relative to the recipe file when supplied.

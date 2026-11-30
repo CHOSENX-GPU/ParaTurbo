@@ -10,8 +10,9 @@
 | `04_stage35_stator_channel/` | Stage 35 stator dihedral, hub clearance, channel modification with row follow, and boundary-layer `S2m` meshing |
 | `05_new_blade/` | Forward blade design across D-I (`CurvatureSpline` + `Cut` TE), D-II (`DualCST`, `SuctionThickness`), and D-IV (`FieldBlade` BFM inverse) |
 | `06_doe_sensitivity/` | 100-sample LHS DOE, pure-NumPy POD modal subspace, `npz` export, `pt.jacobian`, adjoint test, and surface FE Sobolev smoothing |
+| [`07_splitter_tandem_and_bfm_adjoint/`](07_splitter_tandem_and_bfm_adjoint/) | Rotor 67 splitter and tandem checks, Sorenson S2m wall angles, multi-family BFM sampling, and fixed-mesh adjoint consistency |
 
-Run all six numbered examples from the repository root (outputs written to gitignored `benchmarks/output/gallery`):
+Run all seven numbered examples from the repository root (figure outputs go to gitignored `benchmarks/output/gallery`):
 
 ```sh
 python -X utf8 benchmarks/gallery.py --out benchmarks/output/gallery

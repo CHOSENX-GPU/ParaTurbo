@@ -49,6 +49,9 @@ class FlowPathQuality:
     first_cell_m : dict of ndarray
         Achieved signed wall-normal heights (m) at each hub and shroud station.
         The normal uses the wall secant through neighbouring axial stations.
+    wall_angle_deg : dict of ndarray, optional
+        Angle in degrees from the downstream wall tangent to the first inward
+        spanwise edge at each hub and shroud station.
 
     Examples
     --------
@@ -60,6 +63,7 @@ class FlowPathQuality:
     overall: RegionQuality
     regions: dict[str, RegionQuality]
     first_cell_m: dict[str, Array]
+    wall_angle_deg: dict[str, Array] | None = None
 
 
 def _expansion(steps, axis):
@@ -112,13 +116,20 @@ def measure_flowpath_quality(
         raise GeometryError("Supply finite meridional coordinates in metres.")
     if any(np.any(np.all(np.diff(nodes, axis=k) == 0, axis=-1)) for k in (0, 1)):
         raise GeometryError("The grid has a zero-length edge. Separate coincident adjacent nodes.")
-    walls = {}
+    walls, angles = {}, {}
     for side, j, inner, sign in (("hub", 0, 1, 1), ("shroud", -1, -2, -1)):
-        walls[side] = np.sum(
-            (nodes[:, inner] - nodes[:, j]) * (sign * wall_normals(nodes[:, j])), axis=1
-        )
+        edge = nodes[:, inner] - nodes[:, j]
+        normal = wall_normals(nodes[:, j])
+        walls[side] = np.sum(edge * (sign * normal), axis=1)
+        along = edge[:, 0] * normal[:, 1] - edge[:, 1] * normal[:, 0]
+        angles[side] = np.degrees(np.arctan2(np.abs(walls[side]), along))
     regions = {}
     lines = {"inlet": 0, "outlet": len(z) - 1, **(interfaces or {})}
+    if any(
+        not isinstance(i, (int, np.integer)) or isinstance(i, bool) or not 0 <= i < len(z)
+        for i in lines.values()
+    ) or lines["inlet"] != 0 or lines["outlet"] != len(z) - 1:
+        raise GeometryError("Supply integer station indices within the final arrays.")
     gaps = clearance_indices or {}
     # Surveys inside a row do not split its metal and clearance statistics.
     rows = {
@@ -126,15 +137,12 @@ def measure_flowpath_quality(
         for name, le in lines.items()
         if name.endswith(".LE") and name[:-3] + ".TE" in lines
     }
+    for name, (le, te) in rows.items():
+        if le >= te:
+            raise GeometryError(f"{name}: place the LE station before the TE station.")
     cuts = sorted(
         i for i in set(lines.values()) if not any(le < i < te for le, te in rows.values())
     )
-    if (
-        cuts[0] != 0
-        or cuts[-1] != len(z) - 1
-        or any(not isinstance(i, (int, np.integer)) for i in cuts)
-    ):
-        raise GeometryError("Supply integer station indices within the final arrays.")
     for first, last in zip(cuts[:-1], cuts[1:], strict=True):
         band = nodes[first : last + 1]
         label = next(name for name, i in lines.items() if i == first)
@@ -154,4 +162,4 @@ def measure_flowpath_quality(
                 regions[f"{row}.tip"] = _measure(band[:, hi:])
         else:
             regions[label] = _measure(band)
-    return FlowPathQuality(_measure(nodes), regions, walls)
+    return FlowPathQuality(_measure(nodes), regions, walls, angles)

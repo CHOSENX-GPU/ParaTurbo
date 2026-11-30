@@ -5,6 +5,7 @@
 
 from dataclasses import dataclass
 from numbers import Real
+from typing import Literal
 
 import numpy as np
 from scipy import sparse
@@ -13,7 +14,7 @@ from scipy.optimize import linprog
 from paraturbo.errors import ConstraintConflictError, GeometryError, SettingsError
 from paraturbo.geometry._cuts import _check_endwall_separation, row_edges
 from paraturbo.grid._flowpath.partition import axial_partitions, relax_divider, shared_midpoint
-from paraturbo.grid._spacing import _block_cells, _edge_trace
+from paraturbo.grid._spacing import _block_cells, _edge_trace, _family_envelope, _skin_edges
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,12 @@ class FlowPathConfig:
     max_er : float, optional
         Hard limit on adjacent physical edge lengths in both directions, including
         region joins. An infeasible budget raises ConstraintConflictError.
+    elliptic_mode : {'tangential', 'sorenson'}, optional
+        Tangential displacement smoothing or boundary-controlled Poisson relaxation.
+    sorenson_decay : float, optional
+        Positive decay rate per spanwise grid interval for the Poisson sources.
+    sorenson_omega : float, optional
+        Dimensionless boundary source relaxation in (0, 1].
 
     Examples
     --------
@@ -46,6 +53,9 @@ class FlowPathConfig:
     elliptic_max_iter: int = 24
     elliptic_ortho_weight: float = 0.65
     max_er: float | None = None
+    elliptic_mode: Literal["tangential", "sorenson"] = "tangential"
+    sorenson_decay: float = 0.5
+    sorenson_omega: float = 0.25
 
     def __post_init__(self) -> None:
         """Validate count, fractions and dimensionless growth bounds."""
@@ -69,6 +79,19 @@ class FlowPathConfig:
             or not 0 <= self.elliptic_ortho_weight <= 1
         ):
             raise SettingsError("Use a nonnegative iteration count and relaxation in [0, 1].")
+        if not isinstance(self.elliptic_mode, str) or self.elliptic_mode not in (
+            "tangential", "sorenson"
+        ):
+            raise SettingsError("Set elliptic_mode to 'tangential' or 'sorenson'.")
+        for name, value in (
+            ("sorenson_decay", self.sorenson_decay), ("sorenson_omega", self.sorenson_omega)
+        ):
+            if isinstance(value, bool) or not isinstance(value, Real) or not (
+                np.isfinite(value) and value > 0
+            ):
+                raise SettingsError(f"Set {name} to a positive finite value.")
+        if self.sorenson_omega > 1:
+            raise SettingsError("Set sorenson_omega to a value in (0, 1].")
 
 
 def blade_traces(machine, metal, bounds):
@@ -84,21 +107,24 @@ def blade_traces(machine, metal, bounds):
         raise SettingsError("Supply one metal skin per blade row, or omit metal.")
     traces = []
     for row, skin in zip(rows, skins, strict=True):
-        if skin is not None:
-            if row.blade_count != skin.blade_count:
-                raise GeometryError(f"{row.name}: supply metal with {row.blade_count} blades.")
-            xyz = skin.lower_xyz[:, [0, -1]]
-            le, te = np.moveaxis(
-                np.stack((xyz[..., 2], np.hypot(xyz[..., 0], xyz[..., 1])), axis=-1), 1, 0
-            )
-        if skin is None or row.te_type == "cut":
-            eta = np.linspace(0, 1, max(65, 2 * len(row.surface.span) + 1))
-            # Pin the row divider at the cap midpoint, independently of the BFM envelope.
-            _, fitted_le, te = row_edges(row, eta, te_midline=True)
-            te[:, 1] = row.radius(te[:, 0], eta)
-            if skin is None:
-                le = fitted_le
-                le[:, 1] = row.radius(le[:, 0], eta)
+        if skin is not None and row.blade_count != skin.blade_count:
+            raise GeometryError(f"{row.name}: supply metal with {row.blade_count} blades.")
+        main_edges = None if skin is None else _skin_edges(skin)
+        if row.splitters:
+            families = row.blade_families
+            eta = np.linspace(0, 1, max(65, 2 * max(len(f.surface.span) for f in families) + 1))
+            le, te = _family_envelope(row, eta, machine.walls, bounds, main_edges)
+        else:
+            if main_edges is not None:
+                le, te = main_edges
+            if main_edges is None or row.te_type == "cut":
+                eta = np.linspace(0, 1, max(65, 2 * len(row.surface.span) + 1))
+                # Pin the row divider at the cap midpoint, independently of the BFM envelope.
+                _, fitted_le, te = row_edges(row, eta, te_midline=True)
+                te[:, 1] = row.radius(te[:, 0], eta)
+                if main_edges is None:
+                    le = fitted_le
+                    le[:, 1] = row.radius(le[:, 0], eta)
         traces.extend(_edge_trace(machine.walls, row.name, e, bounds) for e in (le, te))
     return traces
 

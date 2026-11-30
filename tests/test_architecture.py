@@ -148,7 +148,7 @@ def test_source_hygiene() -> None:
 
 
 def test_public_api_and_cli() -> None:
-    assert pt.__version__ == "1.0.0"
+    assert pt.__version__ == "1.1.0"
     for module in (pt, pt.design):
         for name in module.__all__:
             getattr(module, name)

@@ -10,8 +10,9 @@ from paraturbo.design.section import fit_section
 @pytest.mark.parametrize(
     ("name", "family", "mean_mm", "max_mm"),
     [
-        ("rotor67", 0, 0.0065, 0.0206),
-        ("rotor37", 2, 0.0064, 0.0411),
+        # benchmarks/section_fit.py measures these in the (m, r*theta) arc-length chart.
+        ("rotor67", 0, 0.0081, 0.0258),
+        ("rotor37", 2, 0.0069, 0.0428),
     ],
 )
 def test_bundled_midspan_section(name: str, family: int, mean_mm: float, max_mm: float) -> None:

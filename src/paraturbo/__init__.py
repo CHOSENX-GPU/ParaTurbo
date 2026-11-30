@@ -20,11 +20,20 @@ from paraturbo._data import data_path
 from paraturbo._version import __version__
 from paraturbo.cases import list_cases
 from paraturbo.cases import load as load_case
+from paraturbo.design.bfm_sensitivity import BFMJacobianResult, bfm_jacobian
 from paraturbo.design.builder import modify
 from paraturbo.design.checks import CheckLimits, CheckReport, check
 from paraturbo.design.compare import Comparison, compare
 from paraturbo.design.families import compare_families
 from paraturbo.design.fit3d import FitResult, fit
+from paraturbo.design.multi_blade import (
+    add_splitter,
+    assemble_tandem_row,
+    chord_coverage_ratio,
+    equivalent_solidity,
+    split_to_tandem,
+)
+from paraturbo.design.pointset import PointSet
 from paraturbo.design.sensitivity import (
     JacobianResult,
     SobolevMetric,
@@ -32,7 +41,10 @@ from paraturbo.design.sensitivity import (
     jacobian,
     sobolev_metric,
     sobolev_smooth_surface,
+    surface_jvp,
+    surface_vjp,
 )
+from paraturbo.design.subspace import ActiveSubspaceResult, active_subspace
 from paraturbo.design.vector import DesignVector, DOEResult, ModalBasis
 from paraturbo.errors import (
     ConstraintConflictError,
@@ -44,11 +56,13 @@ from paraturbo.errors import (
     ReadError,
     SettingsError,
 )
-from paraturbo.fields import blade_fields, reconstruct
+from paraturbo.fields import blade_fields, family_blade_fields, reconstruct
 from paraturbo.geometry import load
 from paraturbo.recipes import replay
 
 __all__ = [
+    "ActiveSubspaceResult",
+    "BFMJacobianResult",
     "CheckLimits",
     "CheckReport",
     "Comparison",
@@ -63,19 +77,27 @@ __all__ = [
     "MeshingError",
     "ModalBasis",
     "ParaTurboError",
+    "PointSet",
     "ReadError",
     "SettingsError",
     "SobolevMetric",
     "__version__",
+    "active_subspace",
+    "add_splitter",
+    "assemble_tandem_row",
+    "bfm_jacobian",
     "blade_fields",
     "cases",
     "check",
     "check_adjoint_consistency",
+    "chord_coverage_ratio",
     "compare",
     "compare_families",
     "data_path",
     "design",
+    "equivalent_solidity",
     "export",
+    "family_blade_fields",
     "fields",
     "fit",
     "geometry",
@@ -91,5 +113,8 @@ __all__ = [
     "replay",
     "sobolev_metric",
     "sobolev_smooth_surface",
+    "split_to_tandem",
+    "surface_jvp",
+    "surface_vjp",
     "turbo",
 ]

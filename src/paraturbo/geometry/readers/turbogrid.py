@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import os
 import re
+import warnings
+from collections.abc import Mapping, Sequence
+from numbers import Real
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -47,7 +51,7 @@ def _scaled(points: list[tuple[float, float, float]], unit_scale: float, path: P
     return xyz
 
 
-def _wall(path: Path, unit_scale: float) -> Wall:
+def _wall(path: Path, unit_scale: float, *, invert_axial: bool = False) -> Wall:
     points = [
         _point(path, line, number)
         for number, line in enumerate(_lines(path), start=1)
@@ -56,6 +60,8 @@ def _wall(path: Path, unit_scale: float) -> Wall:
     if not points:
         raise ReadError(f"{path.name}: supply an open XYZ wall polyline.")
     xyz = _scaled(points, unit_scale, path)
+    if invert_axial:
+        xyz[:, 2] = -xyz[:, 2]
     zr = np.column_stack((xyz[:, 2], np.hypot(xyz[:, 0], xyz[:, 1])))
     if zr[0, 0] > zr[-1, 0]:
         zr = zr[::-1]
@@ -65,7 +71,14 @@ def _wall(path: Path, unit_scale: float) -> Wall:
     return Wall(sample_wall(wall.points, linear=True))
 
 
-def _profiles(path: Path, unit_scale: float) -> list[np.ndarray]:
+def _profiles(
+    path: Path,
+    unit_scale: float,
+    *,
+    closure: Literal["strict", "linear"] = "strict",
+    max_closure_gap_m: float | None = None,
+    invert_axial: bool = False,
+) -> tuple[list[np.ndarray], tuple[dict[str, int | float | bool], ...], tuple[str, ...]]:
     profiles: dict[int, list[tuple[float, float, float]]] = {}
     current = None
     for number, line in enumerate(_lines(path), start=1):
@@ -87,18 +100,105 @@ def _profiles(path: Path, unit_scale: float) -> list[np.ndarray]:
     if not profiles:
         raise ReadError(f"{path.name}: supply blade sections with '# Profile n' headers.")
 
-    closed = []
+    closed, records, closure_warnings = [], [], []
     for index, points in profiles.items():
         if not points:
             raise ReadError(f"{path.name}: Profile {index} is missing XYZ coordinates.")
         xyz = _scaled(points, unit_scale, path)
-        if len(xyz) < 5:
-            raise GeometryError(f"{path.name}: Profile {index} needs at least five XYZ points.")
-        extent = np.ptp(xyz, axis=0).max()
-        if extent <= 0 or np.linalg.norm(xyz[-1] - xyz[0]) > extent * _CLOSURE_TOLERANCE:
-            raise GeometryError(f"{path.name}: close Profile {index} by repeating its first point.")
+        if invert_axial:
+            xyz[:, 2] = -xyz[:, 2]
+        gap = float(np.linalg.norm(xyz[-1] - xyz[0]))
+        extent = float(np.ptp(xyz, axis=0).max())
+        if extent <= 0:
+            raise GeometryError(f"{path.name}: Profile {index} needs nonzero XYZ extent.")
+        is_open = gap > extent * _CLOSURE_TOLERANCE
+        minimum = 4 if closure == "linear" and is_open else 5
+        if len(xyz) < minimum:
+            raise GeometryError(
+                f"{path.name}: Profile {index} needs at least {minimum} XYZ points."
+            )
+        if is_open:
+            if closure == "strict":
+                raise GeometryError(
+                    f"{path.name}: close Profile {index} by repeating its first point "
+                    f"(gap {gap:.6g} m)."
+                )
+            if gap > max_closure_gap_m:
+                raise GeometryError(
+                    f"{path.name}: Profile {index} closure gap {gap:.6g} m exceeds "
+                    f"max_closure_gap_m={max_closure_gap_m:.6g} m."
+                )
+            xyz = np.vstack((xyz, xyz[:1]))
+            message = f"{path.name}: linearly closed Profile {index} (gap {gap:.6g} m)."
+            warnings.warn(message, UserWarning, stacklevel=3)
+            closure_warnings.append(message)
         closed.append(xyz)
-    return closed
+        records.append({"profile": index, "gap_m": gap, "closed": is_open})
+    return closed, tuple(records), tuple(closure_warnings)
+
+
+def _ordered_sides(profiles: list[np.ndarray]) -> dict[str, list[np.ndarray]]:
+    sides = [split_closed_section(points) for points in profiles]
+    sides.sort(key=lambda s: float(np.hypot(s[0][:, 0], s[0][:, 1]).mean()))
+    return dict(suction=[s for s, _ in sides], pressure=[p for _, p in sides])
+
+
+def _splitter_settings(
+    splitters: Sequence[Mapping[str, object]] | None,
+    hub_gap_m: tuple[float, float] | None,
+    tip_gap_m: tuple[float, float] | None,
+) -> list[tuple[Path, dict]]:
+    if splitters is None:
+        return []
+    if not isinstance(splitters, Sequence) or isinstance(splitters, (str, bytes)):
+        raise SettingsError("Supply a sequence of TurboGrid splitter mappings.")
+    settings = []
+    names = {"main"}
+    for index, spec in enumerate(splitters, 1):
+        label = f"Splitter {index}"
+        if not isinstance(spec, Mapping):
+            raise SettingsError(f"{label}: supply a mapping with blade and blade_count.")
+        keys = {"blade", "blade_count", "name", "phase_rad", "hub_gap_m", "tip_gap_m"}
+        unknown = spec.keys() - keys
+        if unknown:
+            raise SettingsError(f"{label}: unsupported settings {sorted(map(str, unknown))}.")
+        raw_path = spec.get("blade")
+        try:
+            path = Path(raw_path)
+        except (TypeError, ValueError) as exc:
+            raise SettingsError(f"{label}: supply a TurboGrid blade curve path.") from exc
+        if not path.name or (isinstance(raw_path, str) and not raw_path.strip()):
+            raise SettingsError(f"{label}: supply a TurboGrid blade curve path.")
+        count = spec.get("blade_count")
+        if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 1:
+            raise SettingsError(f"{label}: supply a positive integer blade_count.")
+        name, phase = spec.get("name", f"splitter{index}"), spec.get("phase_rad", 0.0)
+        if not isinstance(name, str) or not name.strip() or name in names:
+            raise SettingsError(f"{label}: supply a non-empty name distinct from other families.")
+        if not isinstance(phase, Real) or not np.isfinite(phase):
+            raise SettingsError(f"{label}: supply a finite phase_rad in radians.")
+        names.add(name)
+        record = dict(name=name, count=count, phase_rad=phase)
+        for gap_key, default in (("hub_gap", hub_gap_m), ("tip_gap", tip_gap_m)):
+            key = f"{gap_key}_m"
+            gap = spec.get(key, default)
+            if key in spec and gap is not None:
+                try:
+                    values = np.asarray(gap)
+                    valid = (
+                        values.shape == (2,)
+                        and values.dtype.kind in "fiu"
+                        and np.all(np.isfinite(values) & (values >= 0))
+                        and not any(isinstance(value, (bool, np.bool_)) for value in gap)
+                    )
+                except (TypeError, ValueError):
+                    valid = False
+                if not valid:
+                    raise SettingsError(f"{label}: supply two finite nonnegative {key} values.")
+                gap = tuple(values)
+            record[gap_key] = gap
+        settings.append((path, record))
+    return settings
 
 
 def read_turbogrid(
@@ -112,6 +212,10 @@ def read_turbogrid(
     rpm: float = 0.0,
     tip_gap_m: tuple[float, float] | None = None,
     hub_gap_m: tuple[float, float] | None = None,
+    closure: Literal["strict", "linear"] = "strict",
+    max_closure_gap_m: float | None = None,
+    invert_axial: bool = False,
+    splitters: Sequence[Mapping[str, object]] | None = None,
 ) -> Machine:
     """Read a single-row machine from TurboGrid curve files.
 
@@ -135,6 +239,16 @@ def read_turbogrid(
         Rotational speed in revolutions per minute.
     tip_gap_m, hub_gap_m : tuple of float, optional
         Leading- and trailing-edge clearance in metres.
+    closure : {"strict", "linear"}, optional
+        Require a closed profile, or close bounded gaps by appending the first vertex.
+    max_closure_gap_m : float, optional
+        Maximum endpoint distance in metres. Required for linear closure.
+    invert_axial : bool, optional
+        Negate the input axial coordinate on all walls and blade families before fitting.
+    splitters : sequence of mappings, optional
+        Additional families with a ``blade`` curve path and ``blade_count``. Optional
+        keys are ``name``, ``phase_rad`` (radians), ``tip_gap_m`` and ``hub_gap_m``
+        (metres). Omitted clearances inherit the main row's values.
 
     Returns
     -------
@@ -148,7 +262,8 @@ def read_turbogrid(
         The walls are not axially monotone, a section is invalid, or the blade does
         not reach both walls.
     SettingsError
-        The blade count is not a positive integer or the unit scale is invalid.
+        The count, length scale, closure policy, axial inversion or splitter settings
+        are invalid.
 
     Examples
     --------
@@ -161,10 +276,28 @@ def read_turbogrid(
         raise SettingsError(f"blade_count must be a positive integer; got {blade_count!r}.")
     if not np.isfinite(unit_scale) or unit_scale <= 0:
         raise SettingsError(f"unit_scale must be finite and positive; got {unit_scale!r}.")
+    if closure not in ("strict", "linear"):
+        raise SettingsError("Choose closure='strict' or closure='linear'.")
+    if closure == "strict" and max_closure_gap_m is not None:
+        raise SettingsError("Set closure='linear' when supplying max_closure_gap_m.")
+    if closure == "linear" and (
+        isinstance(max_closure_gap_m, bool)
+        or not isinstance(max_closure_gap_m, Real)
+        or not np.isfinite(max_closure_gap_m)
+        or max_closure_gap_m <= 0
+    ):
+        raise SettingsError("Supply a finite positive max_closure_gap_m for linear closure.")
+    if not isinstance(invert_axial, bool):
+        raise SettingsError("Set invert_axial to True or False.")
+    splitter_settings = _splitter_settings(splitters, hub_gap_m, tip_gap_m)
     blade = Path(blade)
-    walls = {"hub": _wall(Path(hub), unit_scale), "shroud": _wall(Path(shroud), unit_scale)}
-    sides = [split_closed_section(points) for points in _profiles(blade, unit_scale)]
-    sides.sort(key=lambda s: float(np.hypot(s[0][:, 0], s[0][:, 1]).mean()))
+    walls = {
+        key: _wall(Path(path), unit_scale, invert_axial=invert_axial)
+        for key, path in (("hub", hub), ("shroud", shroud))
+    }
+    options = dict(closure=closure, max_closure_gap_m=max_closure_gap_m, invert_axial=invert_axial)
+    profiles, records, closure_warnings = _profiles(blade, unit_scale, **options)
+    metadata = dict(**options, section_closures=records, warnings=closure_warnings)
     row = dict(
         name=name or blade.stem,
         count=blade_count,
@@ -172,8 +305,18 @@ def read_turbogrid(
         tip_gap=tip_gap_m,
         hub_gap=hub_gap_m,
         extensions=(_DEFAULT_EXTENSION, _DEFAULT_EXTENSION),
-        suction=[s for s, _ in sides],
-        pressure=[p for _, p in sides],
+        **_ordered_sides(profiles),
     )
+    if splitters is not None:
+        row["splitters"] = []
+        splitter_closures = {}
+        for path, spec in splitter_settings:
+            profiles, records, closure_warnings = _profiles(path, unit_scale, **options)
+            row["splitters"].append(dict(**spec, **_ordered_sides(profiles)))
+            splitter_closures[spec["name"]] = records
+            metadata["warnings"] += closure_warnings
+        metadata["splitter_closures"] = splitter_closures
     source = ({"pressure": tuple(row["pressure"]), "suction": tuple(row["suction"])},)
-    return Machine(name or blade.stem, walls, (prepare_row(row, walls),), {}, source)
+    return Machine(
+        name or blade.stem, walls, (prepare_row(row, walls),), {"turbogrid": metadata}, source
+    )

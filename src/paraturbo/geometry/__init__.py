@@ -4,7 +4,7 @@
 from paraturbo.geometry._cuts import span_cut
 from paraturbo.geometry.fit import BladeSurface, TrailingEdge
 from paraturbo.geometry.meridional import MeridionalSurface, meridian
-from paraturbo.geometry.model import BladeRow, Machine, Wall
+from paraturbo.geometry.model import BladeFamily, BladeRow, Machine, Wall
 from paraturbo.geometry.readers import (
     load,
     read_igg_polylines,
@@ -15,6 +15,7 @@ from paraturbo.geometry.readers import (
 from paraturbo.geometry.stream import StreamSurface, meridional_distance
 
 __all__ = [
+    "BladeFamily",
     "BladeRow",
     "BladeSurface",
     "Machine",

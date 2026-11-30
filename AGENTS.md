@@ -1,8 +1,8 @@
 # ParaTurbo Agent & Contributor Guide
 
-## What ParaTurbo v1.0.0 Is
+## What ParaTurbo v1.1.0 Is
 
-`ParaTurbo` reads, parameterizes, modifies, fits, and checks axial turbomachinery blade geometry across multiple geometric formulations, builds axisymmetric meridional (`S2m`) boundary-layer and clearance meshes, derives and inverts geometric body-force (`BFM`) fields, computes design-of-experiments (`DOE`), POD modal reductions, capability-aware Jacobians, and surface FE Sobolev metrics, and exports solver inputs (`geomTurbo`, `YAML`, `CTurboBFM`, `SU2_BFM`, `VTK`) plus `OBJ`/`NPZ` geometry assets.
+`ParaTurbo` reads, parameterizes, modifies, fits, and checks axial turbomachinery blade geometry, including splitter and tandem rows. It builds axisymmetric meridional (`S2m`) meshes with boundary layers, clearances, and Sorenson smoothing, extracts and differentiates geometric body-force (`BFM`) fields, and supports inverse skin reconstruction. Design tools include CFD point embedding, DOE, weighted POD, active subspaces, capability-aware Jacobians, and surface FE Sobolev metrics. Exports include `geomTurbo`, `YAML`, `CTurboBFM`, `SU2_BFM`, `VTK`, `OBJ`, and `NPZ`.
 
 Out of scope: three-dimensional blade-to-blade/passage CFD meshing (`TurboAutoMesh`), CFD flow solvers, physical body-force models, and CGNS export.
 
@@ -20,11 +20,13 @@ Out of scope: three-dimensional blade-to-blade/passage CFD meshing (`TurboAutoMe
 | `src/paraturbo/plot/` | Matplotlib machine, comparison, and result views |
 | `src/paraturbo/cli.py` | 8-subcommand CLI (`cases`, `info`, `fit`, `modify`, `compare`, `export`, `s2m`, `doe`) |
 | `tests/` | Unit/integration tests mirroring `src/`, plus `test_architecture.py` and `test_golden.py` |
-| `examples/` | 6 numbered v1.0 showcases (`01_`–`06_`, paired jupytext `.ipynb`) + 4 BFM examples (`bfm_*`) |
+| `examples/` | 7 numbered showcases (`01_`–`07_`, paired jupytext `.ipynb`) + 4 BFM examples (`bfm_*`). Showcase `07_` covers splitters, tandems, Sorenson S2m, and a BFM adjoint pullback. |
 | `benchmarks/` | Section-fit, modification, and gallery benchmarks (`benchmarks/gallery.py`) |
 | `data/` | Bundled public cases (`README.md` + `SHA256SUMS`, all files `< 1 MB`) |
 
 ## Engineering Contracts
+
+The design modules `pointset.py`, `reduction.py`, `subspace.py`, `multi_blade.py`, and `bfm_sensitivity.py` cover CFD point embedding, weighted POD and randomized SVD, active subspaces, multi-element row construction, and S2m BFM derivatives, respectively.
 
 - **Units and coordinates**: SI units inside kernels (`m`, `rad`); façades accept explicit `units=` (`"m"`, `"mm"`, `"deg"`, `"rad"`, `"chord"`, `"pitch"`). See `docs/en/reference/conventions_and_schemas.md` for axis (`+z`), array shapes (`(span, chord)` vs `(streamwise, spanwise)`), and normal ordering (`(n_z, n_theta, n_r)` internally vs `(n_r, n_theta, n_z)` in VTK).
 - **Architectural invariants (`tests/test_architecture.py`)**:

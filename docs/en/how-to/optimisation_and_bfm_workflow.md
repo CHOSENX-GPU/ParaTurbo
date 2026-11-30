@@ -123,3 +123,60 @@ pt.export.write_cturbobfm(output_dir / "grid.csv", sampled)
 ```
 
 At nodes flagged by `sampled.blade_present`, the sampled geometry includes `(n_z, n_theta, n_r)` normals, gas-path angle $\phi$, metal angle $\kappa$, lean angle $\lambda$, camber curvature, and blockage factor $b$. In gap layers and ducts the blockage factor is `1.0` and the other blade quantities are zero.
+
+## 7. Pull CFD surface gradients back to design space
+
+Embed baseline CFD nodes `cfd_xyz` (Cartesian metres) once. For each normalized design point `x`, evaluate the CFD objective on the surface returned by `points.update(x)` and collect its Cartesian nodal gradient `g_xyz` in the same point order. Use a common material sampling grid for the embedding and the pullback.
+
+```python
+sampling = dict(n_span=5, n_chord=9)
+cfd_xyz = dv.sample_surface(dv.x0, **sampling).reshape(-1, 3)
+points = pt.PointSet.embed(dv, cfd_xyz, **sampling)
+print(points.max_residual_m)
+cfd_samples = [(x, rng.normal(size=cfd_xyz.shape)) for x in doe.x[:4]]
+gradients = np.stack([
+    pt.surface_vjp(dv, points.pullback_to_grid(g_xyz), x=x, **sampling)
+    for x, g_xyz in cfd_samples
+])
+subspace = pt.active_subspace(gradients, dv=dv, n_modes=1, n_bootstrap=20, seed=0)
+```
+
+`cfd_samples` contains one `(x, g_xyz)` pair per design. Inspect the embedding residual and the active-subspace eigenvalues and bootstrap diagnostics before choosing the reduced dimension.
+
+## 8. Sample splitter or tandem BFM fields on Sorenson S2m
+
+```python
+rotor = pt.load_case("rotor67")
+splitter = pt.add_splitter(rotor, inlet_angle_delta_deg=4.0)
+tandem = pt.split_to_tandem(rotor, axial_overlap=0.05)
+for machine in (splitter, tandem):
+    print(pt.check(machine, limits={"span_stations": [0.5]}).summary())
+
+mesh = pt.grid.s2m(
+    splitter, axial_nodes=67, span_nodes=19,
+    clearances=pt.grid.GapSpacing(cells=3),
+    flowpath_config=pt.grid.FlowPathConfig(elliptic_mode="sorenson"),
+)
+wall_angles = pt.grid.measure_flowpath_quality(mesh).wall_angle_deg
+chart_options = dict(span_nodes=5, chord_nodes=9)
+charts = pt.family_blade_fields(splitter, **chart_options)
+sampled = pt.fields.sample_on_mesh(splitter, charts, mesh)
+```
+
+Wall angles are in degrees. The sampling call combines both families on one row mesh. Use `pt.assemble_tandem_row` when the front and aft surfaces are already available.
+
+## 9. Pull a BFM adjoint load back to the design vector
+
+For a solver objective with a nodal derivative `d_objective_db` with respect to blockage on the S2m mesh, select the active blade nodes in the same mesh indexing order as `result.mask`.
+
+```python
+design = pt.DesignVector.modification(splitter, laws=("sweep", "lean"), stations=1)
+result = pt.bfm_jacobian(design, mesh, row=0, **chart_options)
+d_objective_db = np.ones_like(mesh.z)
+load = d_objective_db[result.mask]
+d_objective_dx = result.vjp(load, output="blockage_factor")
+```
+
+The pullback uses finite-difference geometric sensitivities in normalized design coordinates. The default `mesh_mode="fixed"` holds the mesh and active mask fixed. To include mesh motion, omit the mesh argument and use `mesh_mode="deform"` with matching `s2m_kwargs`.
+
+[Showcase 07](../../../examples/07_splitter_tandem_and_bfm_adjoint/) demonstrates the geometry and sampling steps on a compact Rotor 67 fit, then checks the transpose identity with a synthetic load on its single-family baseline.

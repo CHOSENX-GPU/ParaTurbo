@@ -31,6 +31,15 @@
 | `pt.sobolev_smooth_surface(xyz, gradient, *, eps1=1.0, eps2=1e-4, input_kind="covector", tie_edges=True)` | Standalone weak Helmholtz surface smoothing |
 | `pt.blade_fields(machine, *, row=0, span_nodes=33, chord_nodes=129)` / `pt.reconstruct(z, r, blockage_factor, normal, *, blade_count, span, chord, anchor_index, anchor_theta_rad)` | Forward BFM field extraction & inverse skin reconstruction |
 
+| `pt.PointSet.embed(dv, xyz, ...)` | Embed external CFD surface nodes in metres on the baseline blade material grid |
+| `pt.surface_jvp(dv, v, ...)` / `pt.surface_vjp(dv, g, ...)` | Matrix-free surface tangent and pullback in normalized design coordinates. VJP accepts batched loads. |
+| `pt.design.randomized_svd(A, n_modes, ...)` / `pt.ModalBasis.from_machines(...)` / `pt.ModalBasis.from_jacobian(...)` | Randomized low-rank SVD and area- or Sobolev-weighted reduction |
+| `pt.active_subspace(gradients, ...)` | Estimate active design directions from single-fidelity, multifidelity, or multi-objective gradients |
+| `pt.add_splitter(machine, ...)` / `pt.split_to_tandem(machine, ...)` / `pt.assemble_tandem_row(machine, front_surface, aft_surface, ...)` | Build a splitter or tandem row, including assembly from independent front and aft surfaces |
+| `pt.equivalent_solidity(row, span_stations)` / `pt.chord_coverage_ratio(row, span_stations)` | Evaluate multi-element solidity and meridional chord coverage at span stations |
+| `pt.family_blade_fields(machine, ...)` | Extract one geometric BFM chart per blade family for `pt.fields.sample_on_mesh` |
+| `pt.bfm_jacobian(dv, mesh=None, ...)` | Differentiate sampled geometric BFM fields on a fixed or regenerated S2m mesh. Returns `BFMJacobianResult` with JVP and VJP. |
+
 ---
 
 ## 3. Subpackage Reference
@@ -46,6 +55,7 @@
 - **Sensitivity & DOE**: `DesignVector`, `ModalBasis`, `DOEResult`, `JacobianResult`, `SobolevMetric`, `check_adjoint_consistency`.
 
 ### `paraturbo.grid` & `paraturbo.fields`
+- Pass `FlowPathConfig(elliptic_mode="sorenson")` as `flowpath_config` to `pt.grid.s2m` for boundary-controlled Poisson smoothing. Read wall angles from `pt.grid.measure_flowpath_quality(mesh).wall_angle_deg`.
 - `pt.grid.s2m(case, metal=None, *, axial_nodes=101, span_nodes=41, ...)` returns a `MeridionalMesh` with `.z`, `.r`, `.interfaces`, and `.clearance_indices`. The native annulus accepts `axial_counts`, `endwalls`, `flow`, and `clearances`. The legacy inlet bulb option (`inlet_bulb=True`) returns a `BulbMesh`.
 - Wall and gap controls include `WallSpacing` (`"yplus"`, `"absolute"`, `"relative"`), `GapSpacing` (`"two_sided"`, `"wall"`, `"uniform"`), and `FlowConditions(rho_kg_m3, mu_pa_s, velocity_m_s, length_m)`.
 - Quality & TAM bridge: `s2m_quality`, `MeshQuality`, `flow_path_tam`.

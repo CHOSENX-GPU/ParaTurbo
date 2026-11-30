@@ -4,6 +4,21 @@ All notable changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-11-30
+
+### Added
+
+- **Route I · High-continuity parameterization and fitting**. Staged 2-D section and 3-D edge-curve prototype modifiers, analytic and implicit Jacobians, and normal projection. Added D-II fitting with cross-scale defaults, $G^3$ `CurvatureSlopeContinuous` leading edges, `Round(continuity="g2")` and `Round(continuity="g3")` trailing edges, `SmoothPeak` thickness, and the `le_curvature_slope_jump` diagnostic.
+- **Route II · CFD coupling and reduction**. External CFD surface embedding with `PointSet`, matrix-free `surface_jvp` and `surface_vjp`, batched `JacobianResult.vjp`, and dimensionless Sobolev scaling via `length_scale` and `length_ratio`. Added Halko's `randomized_svd`, area- and Sobolev-weighted POD via `ModalBasis.from_machines` and `from_jacobian`, and single-fidelity, multifidelity, and multi-objective `active_subspace` with Varimax rotation and bootstrap diagnostics.
+- **Route III · S2m meshing for steep cones**. Sorenson's (1980) boundary-controlled Poisson smoother via `FlowPathConfig(elliptic_mode="sorenson")` and wall-angle auditing via `FlowPathQuality.wall_angle_deg`. Expanded multistage BFM metadata across `MeridionalMesh` and `MeshFields` with span fractions, wall distances, blade and clearance masks and presence flags, pitch in metres, and solidity (`span_fraction`, `wall_distances`, `blade_mask`, `clearance_mask`, `clearance_present`, `pitch_m`, `solidity`).
+- **Route III · Multi-element blades and BFM sensitivities**. Splitter and tandem constructors (`add_splitter`, `split_to_tandem`, `assemble_tandem_row`), `equivalent_solidity`, `chord_coverage_ratio`, and `pt.check()` diagnostics for periodic collisions, subchannel throats, gap convergence, and inter-row axial clearance. Added multi-family extraction and sampling with `family_blade_fields()` and `sample_on_mesh()`, plus finite-difference S2m BFM sensitivities and adjoint pullbacks with `bfm_jacobian` and `BFMJacobianResult`.
+- Showcase 07 demonstrates splitter and tandem geometry, Sorenson S2m meshing, multi-family BFM sampling, and a fixed-mesh adjoint pullback.
+
+### Fixed
+
+- Edge normal reconstruction, TurboGrid closure and inversion, and multi-family blockage combination (#1, #2, #3).
+- Numerical robustness and edge-case handling across Routes I, II, and III.
+
 ## [1.0.0] - 2026-11-26
 
 ### Added

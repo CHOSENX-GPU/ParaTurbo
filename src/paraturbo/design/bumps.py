@@ -131,20 +131,30 @@ def _partials(surface: BladeSurface, side: str, xyz: NDArray) -> tuple[NDArray, 
     return ds, du
 
 
-def _normal(ds: NDArray, du: NDArray, outward: NDArray) -> NDArray:
+def _normal(ds, du, outward, partials_p=None):
     n = np.cross(ds, du)
+    if partials_p is not None:
+        ds_p, du_p = (p.swapaxes(-1, -2) for p in partials_p)
+        dn = np.cross(ds_p, du[..., None, :]) + np.cross(ds[..., None, :], du_p)
+        dn = dn.swapaxes(-1, -2)
     length = np.linalg.norm(n, axis=-1)
     # An averaged rounded nose can have a stationary endpoint parameterization.
     for end, neighbor in ((0, 1), (-1, -2)):
         singular = length[:, end] <= np.finfo(float).eps * length[:, neighbor]
         n[singular, end] = n[singular, neighbor]
         length[singular, end] = length[singular, neighbor]
+        if partials_p is not None:
+            dn[singular, end] = dn[singular, neighbor]
     if np.any(length == 0):
         raise GeometryError("Degenerate surface normal. Check the blade material grid.")
     n /= length[..., None]
     orientation = np.sign(np.sum(n * outward))
     if orientation == 0:
         raise GeometryError("Cannot orient the normal. Supply distinct blade sides.")
+    if partials_p is not None:
+        parallel = np.einsum("...c,...cp->...p", n, dn)
+        dp = (dn - n[..., None] * parallel[..., None, :]) / length[..., None, None]
+        return orientation * n, orientation * dp
     return orientation * n
 
 
@@ -163,14 +173,20 @@ def _end_stencils(chord: NDArray, ends: list[int]) -> NDArray:
     return spsolve(collocation.T.tocsc(), rhs).T
 
 
-def _pin_normals(basis: NDArray, normal: NDArray, chord: NDArray, ends: list[int]) -> None:
+def _pin_normals(basis, normal, chord, ends, normal_p=None, weights=None):
     """Constrain the interpolated Cartesian endpoint jets using scalar amplitudes."""
     stencil = _end_stencils(chord, ends)
     stencil /= np.max(abs(stencil), axis=1, keepdims=True)
     mandatory = 3 * len(ends)
     eps = 64 * np.finfo(float).eps
+    if normal_p is not None:
+        amplitude_p = np.zeros(normal_p.shape[:2] + normal_p.shape[-1:])
     for i, directions in enumerate(normal):
         equations = (stencil[:, None, :] * directions.T).reshape(-1, len(chord))
+        if normal_p is not None:
+            equations_p = (
+                stencil[:, None, :, None] * normal_p[i].transpose(1, 0, 2)
+            ).reshape(len(equations), len(chord), -1)
         for j in range(basis.shape[-1]):
             a = basis[i, :, j]
             peak = np.max(abs(a))
@@ -201,12 +217,30 @@ def _pin_normals(basis: NDArray, normal: NDArray, chord: NDArray, ends: list[int
                     continue
                 if np.max(abs(block @ correction - rhs)) <= eps * peak:
                     a[adjustable] += correction
+                    if normal_p is not None and weights[j] and rank:
+                        dp = _pin_tangent(
+                            block, equations_p[:constraints], adjustable, a, correction, rank
+                        )
+                        amplitude_p[i, adjustable] += weights[j] * dp
                     break
             else:
                 raise SettingsError(
                     "Too few chord samples for this pinned normal bump. "
                     "Refine its support, broaden the basis or release an edge pin."
                 )
+    return None if normal_p is None else amplitude_p
+
+
+def _pin_tangent(block, equations_p, adjustable, amplitude, correction, rank):
+    u, sigma, vh = np.linalg.svd(block, full_matrices=False)
+    row_space = vh[:rank]
+    inverse = (row_space.T / sigma[:rank]) @ u[:, :rank].T
+    multiplier = inverse.T @ correction
+    # Differentiate both the constraint and the minimum-norm stationarity
+    # equation. The changing row space produces a null-space contribution.
+    force = np.einsum("ikp,k->ip", equations_p, amplitude)
+    gradient = np.einsum("ikp,i->kp", equations_p[:, adjustable], multiplier)
+    return gradient - row_space.T @ (row_space @ gradient) - inverse @ force
 
 
 @dataclass(frozen=True)
@@ -294,21 +328,25 @@ class BumpModifier(_SampleModifier):
             result[..., i] = value
         return result
 
-    def _directions(
-        self, surface: BladeSurface, samples: Mapping[str, NDArray]
-    ) -> dict[str, NDArray]:
+    def _directions(self, surface, samples, tangent=None):
         p, s = (samples[k] for k in SIDES)
         outward = s - p
+        sides = (self.target,) if self.target in SIDES else SIDES
+        ds, du = map(sum, zip(*(_partials(surface, k, samples[k]) for k in sides), strict=True))
+        partials_p = None
+        if tangent is not None:
+            dxyz = sum(tangent[SIDES.index(k)] for k in sides)
+            span, chord = surface.span, surface.chord
+            partials_p = (CubicSpline(span, dxyz, axis=0)(span, 1) / len(sides),
+                          CubicSpline(chord, dxyz, axis=1)(chord, 1) / len(sides))
+        normal = _normal(ds / len(sides), du / len(sides), outward, partials_p)
+        signs = {"pressure": 1 if self.target == "camber" else -1, "suction": 1}
         if self.target in SIDES:
             opposite = "pressure" if self.target == "suction" else "suction"
-            normal = _normal(*_partials(surface, self.target, samples[self.target]), outward)
-            return {
-                self.target: normal if self.target == "suction" else -normal,
-                opposite: np.zeros_like(normal),
-            }
-        pressure, suction = (_partials(surface, k, samples[k]) for k in SIDES)
-        normal = _normal((suction[0] + pressure[0]) / 2, (suction[1] + pressure[1]) / 2, outward)
-        return {"pressure": normal if self.target == "camber" else -normal, "suction": normal}
+            signs[opposite] = 0
+        if tangent is None:
+            return {k: signs[k] * normal for k in SIDES}
+        return tuple({k: signs[k] * a for k in SIDES} for a in normal)
 
     def _delta(
         self, machine: Machine, row: int, samples: Mapping[str, NDArray]
@@ -330,6 +368,36 @@ class BumpModifier(_SampleModifier):
             side = "pressure" if self.target == "pressure" else "suction"
             _pin_normals(basis, directions[side], surface.chord, ends)
         return basis, directions
+
+    def _step_jacobian(self, machine, row, samples, incoming, response):
+        if not self.bumps:
+            return self._delta(machine, row, samples), incoming
+        surface = machine.rows[row].surface
+        moving = any(self.weights) and np.any(incoming)
+        if moving:
+            basis = self._basis(surface.span, surface.chord, surface.te_type == "cut")
+            shape = (2, *samples["pressure"].shape, incoming.shape[1])
+            directions, directions_p = self._directions(surface, samples, incoming.reshape(shape))
+            ends = [k for k, pin in ((0, self.pin_le), (-1, self.pin_te)) if pin]
+            amplitude_p = 0
+            if ends:
+                side = "pressure" if self.target == "pressure" else "suction"
+                amplitude_p = _pin_normals(
+                    basis, directions[side], surface.chord, ends, directions_p[side], self.weights
+                )[..., None, :]
+        else:
+            basis, directions = self._columns(surface, samples)
+        amplitude = (basis @ self.weights)[..., None]
+        own = (basis @ response)[..., None, :]
+        terms = []
+        for side in SIDES:
+            tangent = directions[side][..., None] * own
+            if moving:
+                tangent += amplitude[..., None] * directions_p[side]
+                tangent += directions[side][..., None] * amplitude_p
+            terms.append(tangent)
+        delta = {k: amplitude * directions[k] for k in SIDES}
+        return delta, incoming + np.stack(terms).reshape(incoming.shape)
 
     def surface_jacobian(self, machine: Machine, *, row: int = 0) -> NDArray:
         """Differentiate Cartesian coordinates (m) with respect to weights (m).

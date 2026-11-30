@@ -28,9 +28,14 @@ from paraturbo.design.bumps import BSplineBump, BumpModifier, HicksHenneBump
 from paraturbo.design.channel import Channel, ChannelProtocol, WallCurve, _edges
 from paraturbo.design.checks import CheckLimits, CheckReport
 from paraturbo.design.checks import check as check_machine
-from paraturbo.design.ffd import FFDModifier, _Lattice
+from paraturbo.design.ffd import FFDModifier
 from paraturbo.design.field_blade import FieldBlade
-from paraturbo.design.modify import CompositeModifier, Modification, _samples, _with_row
+from paraturbo.design.modify import (
+    CompositeModifier,
+    _samples,
+    _with_row,
+)
+from paraturbo.design.section.thickness import SmoothPeak
 from paraturbo.design.spanlaw import SpanLaw
 from paraturbo.errors import ExportError, GeometryError, InvalidDesignError, SettingsError
 from paraturbo.geometry._cuts import SIDES
@@ -39,9 +44,57 @@ from paraturbo.geometry.model import WALL_SAMPLES, BladeRow, Machine, Wall
 from paraturbo.geometry.stream import _readonly
 from paraturbo.results import ResultMixin, YamlMixin, _plain, result_record
 
+from . import _engineering_spec
+from ._modifier_binding import _SLICE_UNITS as _SLICE_UNITS
+from ._modifier_binding import _UNIT as _UNIT
+from ._modifier_binding import (
+    _bind_modification,
+    _bind_modifier,
+    _build_modification,
+    _modification_jacobian,
+    _modification_steps,
+    _modifier_tangent,
+    _replay_at,
+    _replay_steps,
+    _sample_modification,
+)
+from ._modifier_binding import _Bound as _Bound
+from ._modifier_binding import _count as _count
+from ._modifier_binding import _default_width as _default_width
+from ._modifier_binding import _keys as _keys
+from ._modifier_binding import _material as _material
+from ._modifier_binding import _material_delta as _material_delta
+from ._modifier_binding import _modifier_groups as _modifier_groups
+from ._modifier_binding import _ModifierStep as _ModifierStep
+from ._modifier_binding import _names as _names
+from ._modifier_binding import _numeric as _numeric
+from ._modifier_binding import _resample as _resample
+from ._modifier_binding import _resize_span_law as _resize_span_law
+from ._modifier_binding import _selection as _selection
+from ._modifier_binding import _slice_settings as _slice_settings
+from ._modifier_binding import _Slices as _Slices
+from ._modifier_binding import _stack as _stack
+from ._modifier_binding import _Variable as _Variable
+from ._modifier_binding import _variable as _variable
+from ._modifier_binding import _vector as _vector
+from .reduction import (
+    _adaptive_randomized_svd,
+    _energy_rank,
+    _iteration_counts,
+    _mode_count,
+    _svd_solver,
+    _validate_energy,
+    _validate_solver,
+    _weighted_jacobian_svd,
+    _weighted_pod_snapshots,
+)
+
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
+
+    from .pointset import PointSet
+    from .sensitivity import JacobianResult
 
 __all__ = ["DOEResult", "DesignVector", "ModalBasis"]
 
@@ -49,55 +102,16 @@ _Blade = ParametricBlade | DualCSTBlade | SuctionThicknessBlade | FieldBlade
 _MODELS = {
     c.__name__: c for c in (ParametricBlade, DualCSTBlade, SuctionThicknessBlade, FieldBlade)
 }
-_Bound = tuple[float, float] | tuple[float, float, str]
 _Limits = CheckLimits | Mapping | None
+_Metric = Literal["euclidean", "area", "sobolev"]
 # Include every spline breakpoint in addition to these fixed axial samples.
 _LOFT_WALL_STATIONS = 2049
-
-
-def _numeric(value: ArrayLike, label: str, *, complex_ok: bool = False) -> NDArray:
-    try:
-        a = np.asarray(value)
-        if a.dtype.kind in ("iufc" if complex_ok else "iuf") and np.isfinite(a).all():
-            return a.astype(np.result_type(a, float), copy=False)
-    except (TypeError, ValueError):
-        pass
-    raise SettingsError(f"Supply finite {'numeric' if complex_ok else 'real'} {label}.")
-
-
-def _vector(value: ArrayLike, n: int, label: str, *, complex_ok: bool = True) -> NDArray:
-    a = _numeric(value, label, complex_ok=complex_ok)
-    if a.shape != (n,):
-        raise SettingsError(f"Supply a one-dimensional {label} of length {n}.")
-    return a
-
-
-def _count(value: int, name: str, minimum: int = 1) -> int:
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
-        raise SettingsError(f"Use an integer {name} of at least {minimum}.")
-    if value < minimum:
-        raise SettingsError(f"Use an integer {name} of at least {minimum}.")
-    return int(value)
-
-
-def _names(values: Sequence[str] | None, defaults: tuple[str, ...]) -> tuple[str, ...]:
-    try:
-        if isinstance(values, str):
-            raise TypeError
-        names = defaults if values is None else tuple(values)
-    except TypeError as exc:
-        raise SettingsError("Supply a sequence of coordinate names.") from exc
-    if (
-        len(names) != len(defaults)
-        or any(not isinstance(v, str) or not v for v in names)
-        or len(set(names)) != len(names)
-    ):
-        raise SettingsError("Supply one unique, nonempty name per coordinate.")
-    return names
-
-
-def _stack(samples: Mapping) -> NDArray:
-    return np.stack([samples[side] for side in SIDES])
+_LAWS = _engineering_spec.KERNEL_LAWS
+_DEFAULT_ENGINEERING = _engineering_spec.DEFAULT_ENGINEERING_LAWS
+_ENGINEERING = _engineering_spec.ENGINEERING_CONTROLS
+_KERNEL_NAMES = _engineering_spec.KERNEL_NAMES
+_CONTROL_NAMES = _engineering_spec.CONTROL_NAMES
+_RELATIVE_WIDTHS = _engineering_spec.RELATIVE_LENGTH_RATIOS
 
 
 def _machine_record(data: Mapping) -> Machine:
@@ -136,6 +150,19 @@ def _matching_surface(machine: Machine, baseline: Machine, row: int) -> BladeSur
     return a
 
 
+def _metric_options(
+    metric: _Metric, eps1: float, eps2: float | None, length_scale: float | None,
+    length_ratio: float | None,
+) -> None:
+    if not isinstance(metric, str) or metric not in ("euclidean", "area", "sobolev"):
+        raise SettingsError("Choose 'euclidean', 'area' or 'sobolev' for the surface metric.")
+    sobolev_length = any(v is not None for v in (eps2, length_scale, length_ratio))
+    if metric != "sobolev" and sobolev_length:
+        raise SettingsError("Use metric='sobolev' to specify Sobolev weights or lengths.")
+    if metric == "euclidean" and (not np.isscalar(eps1) or eps1 != 1.0):
+        raise SettingsError("Use metric='sobolev' to specify eps1.")
+
+
 @dataclass(frozen=True, eq=False)
 class ModalBasis(YamlMixin):
     """Linear subspace `p = origin + basis @ a` in the parent coordinates.
@@ -144,17 +171,25 @@ class ModalBasis(YamlMixin):
     ----------
     basis : array_like, shape (n_params, n_modes)
         Mode columns. Surface modes use C-order pressure/suction, span,
-        chord, XYZ, with amplitudes in metres.
+        chord, XYZ.
     origin : array_like, shape (n_params,)
         Physical parameter origin or flattened Cartesian reference (m).
     names, parameter_names : sequence of str, optional
         Mode and parent coordinate labels.
     singular_values, explained_variance_ratio : array_like, optional
-        Retained singular values and fractions of total snapshot energy.
+        Retained singular values and fractions of total squared energy.
     baseline : Machine, optional
         Reference geometry for a Cartesian surface basis.
     row : int, optional
         Zero-based row represented by a Cartesian surface basis.
+    surface_amplitude_unit : {"m", "m^2"}, optional
+        Unit of surface mode coefficients. Euclidean modes use m and FE modes
+        use m² because their inner product integrates over surface area.
+    surface_metric : {"euclidean", "area", "sobolev"}, optional
+        Inner product used to obtain and project surface POD modes.
+    surface_eps1, surface_eps2 : float, optional
+        Sobolev mass and stiffness weights. Their ratio `surface_eps2 /
+        surface_eps1` is in m².
 
     Examples
     --------
@@ -171,6 +206,10 @@ class ModalBasis(YamlMixin):
     explained_variance_ratio: NDArray | None = None
     baseline: Machine | None = None
     row: int = 0
+    surface_amplitude_unit: Literal["m", "m^2"] = "m"
+    surface_metric: _Metric = "euclidean"
+    surface_eps1: float = 1.0
+    surface_eps2: float | None = None
 
     def __post_init__(self) -> None:
         """Validate dimensions and own read-only arrays."""
@@ -198,6 +237,23 @@ class ModalBasis(YamlMixin):
             base = _stack(_samples(self.baseline, self.row))
             if not np.array_equal(base.ravel(), origin):
                 raise SettingsError("Use the baseline's Cartesian material grid as the POD origin.")
+        _metric_options(self.surface_metric, self.surface_eps1, self.surface_eps2, None, None)
+        if self.surface_metric != "euclidean" and self.baseline is None:
+            raise SettingsError("Supply a reference geometry for a weighted surface basis.")
+        if self.surface_metric == "sobolev":
+            from .sensitivity import _positive
+
+            eps1 = _positive(self.surface_eps1, "surface_eps1")
+            eps2 = self.surface_eps2
+            if eps2 is not None:
+                eps2 = _positive(eps2, "surface_eps2", allow_zero=True)
+            object.__setattr__(self, "surface_eps1", eps1)
+            object.__setattr__(self, "surface_eps2", eps2)
+        if (
+            not isinstance(self.surface_amplitude_unit, str)
+            or self.surface_amplitude_unit not in ("m", "m^2")
+        ):
+            raise SettingsError("Use 'm' or 'm^2' for surface mode amplitudes.")
 
     @property
     def surface_shape(self) -> tuple[int, ...] | None:
@@ -217,12 +273,21 @@ class ModalBasis(YamlMixin):
         center: bool = True,
         names: Sequence[str] | None = None,
         parameter_names: Sequence[str] | None = None,
+        solver: Literal["auto", "full", "randomized"] = "auto",
+        oversampling: int = 10,
+        power_iterations: int = 2,
+        seed: int | np.random.Generator | None = None,
     ) -> Self:
         """Obtain orthonormal modes from rows of finite physical snapshots.
 
         An explicit origin takes precedence over centering. With `center=False`
         and no origin, use zero. A zero-energy ensemble retains one mode by
         default and reports zero explained energy.
+
+        Snapshot coordinates are in canonical physical units. The randomized
+        solver uses `oversampling`, `power_iterations` and `seed` as in
+        `randomized_svd` and reports fractions of the exact total energy.
+        Auto uses randomized SVD for small explicit ranks on large systems.
 
         Examples
         --------
@@ -232,14 +297,23 @@ class ModalBasis(YamlMixin):
         s = _numeric(samples, "snapshot values")
         if s.ndim != 2 or min(s.shape) == 0:
             raise SettingsError("Supply a nonempty (n_samples, n_params) snapshot matrix.")
-        if not np.isscalar(energy) or not isinstance(energy, (float, int, np.number)):
-            raise SettingsError("Use a retained energy fraction in (0, 1].")
-        if np.iscomplexobj(energy) or not 0 < energy <= 1:
-            raise SettingsError("Use a retained energy fraction in (0, 1].")
+        _validate_energy(energy)
+        n_modes = _mode_count(n_modes, min(s.shape))
+        oversampling, power_iterations = _iteration_counts(oversampling, power_iterations)
+        solver = _svd_solver(*s.shape, n_modes, solver, oversampling)
         p0 = s.mean(axis=0) if center else np.zeros(s.shape[1])
         if origin is not None:
             p0 = _vector(origin, s.shape[1], "snapshot origin", complex_ok=False)
         delta = _numeric(s - p0, "snapshot displacements")
+        if not np.any(delta):
+            k = 1 if n_modes is None else n_modes
+            return cls(np.eye(s.shape[1], k), p0, names, parameter_names, np.zeros(k), np.zeros(k))
+        if solver == "randomized":
+            columns, sigma, fractions = _adaptive_randomized_svd(
+                delta, n_modes=n_modes, energy=energy, oversampling=oversampling,
+                power_iterations=power_iterations, seed=seed,
+            )
+            return cls(columns, p0, names, parameter_names, sigma, fractions)
         try:
             _, sigma, vt = np.linalg.svd(delta, full_matrices=False)
         except np.linalg.LinAlgError as exc:
@@ -249,15 +323,7 @@ class ModalBasis(YamlMixin):
         fractions = (sigma / sigma[0]) ** 2 if sigma[0] else np.zeros_like(sigma)
         if sigma[0]:
             fractions /= fractions.sum()
-        if n_modes is None:
-            cumulative = np.cumsum(fractions)
-            if sigma[0]:
-                cumulative[-1] = 1.0
-            k = int(np.searchsorted(cumulative, energy) + 1) if sigma[0] else 1
-        else:
-            k = _count(n_modes, "mode count")
-            if k > len(sigma):
-                raise SettingsError(f"Use at most {len(sigma)} SVD modes for these snapshots.")
+        k = n_modes if n_modes is not None else _energy_rank(fractions, energy)
         return cls(vt[:k].T, p0, names, parameter_names, sigma[:k], fractions[:k])
 
     @classmethod
@@ -269,8 +335,28 @@ class ModalBasis(YamlMixin):
         n_modes: int | None = None,
         energy: float = 0.99,
         baseline: Machine | None = None,
+        solver: Literal["auto", "full", "randomized"] = "auto",
+        oversampling: int = 10,
+        power_iterations: int = 2,
+        seed: int | np.random.Generator | None = None,
+        metric: _Metric = "euclidean",
+        eps1: float = 1.0,
+        eps2: float | None = None,
+        length_scale: float | None = None,
+        length_ratio: float | None = None,
     ) -> Self:
         """Extract Cartesian displacement modes (m) on an aligned material grid.
+
+        Euclidean POD uses the original skin samples with merged edges tied.
+        Area POD uses the surface FE mass matrix with a fixed mass weight
+        of one. Sobolev POD uses the mass and stiffness matrices with
+        `eps2 / eps1` in m². Set at most one of
+        `eps2`, `length_scale` (m) and `length_ratio` (relative to the square
+        root of surface area). Weighted modes are normalized in the selected
+        metric, and their amplitudes are in m² when eps1 is dimensionless.
+        The randomized solver measures retained energy against all snapshots.
+        Weighted POD requires nonzero variation and a resolved mode for each
+        requested column.
 
         Examples
         --------
@@ -281,12 +367,39 @@ class ModalBasis(YamlMixin):
         """
         if not len(machines):
             raise SettingsError("Supply at least one machine for surface POD.")
+        _metric_options(metric, eps1, eps2, length_scale, length_ratio)
         reference = machines[0] if baseline is None else baseline
         xyz = _stack(_samples(reference, row))
         origin = xyz.ravel()
         snapshots = np.stack(
             [_stack(_matching_surface(m, reference, row).samples).ravel() for m in machines]
         )
+        delta = snapshots - origin
+        if metric != "euclidean":
+            from .sensitivity import _positive, _resolve_eps2, _surface_fe
+
+            fe = _surface_fe(xyz, tie_edges=True)
+            W = fe.mass
+            if metric == "sobolev":
+                eps1 = _positive(eps1, "eps1")
+                eps2 = _resolve_eps2(fe, eps1, eps2, length_scale, length_ratio)
+                W = fe.operator(eps1, eps2)
+            n_dims = 3 * W.shape[0]
+            _validate_energy(energy)
+            n_modes = _mode_count(n_modes, min(n_dims, len(machines)))
+            oversampling, power_iterations = _iteration_counts(oversampling, power_iterations)
+            solver = _svd_solver(n_dims, len(machines), n_modes, solver, oversampling)
+            delta_mat = delta.reshape(len(machines), -1, 3)
+            compact = np.stack([fe.average @ delta_mat[:, :, c].T for c in range(3)], axis=1)
+            modes, sigma, fractions = _weighted_pod_snapshots(
+                compact, W, n_modes=n_modes, energy=energy, solver=solver,
+                oversampling=oversampling, power_iterations=power_iterations, seed=seed,
+            )
+            columns = modes[fe.gid].reshape(xyz.size, len(sigma))
+            return cls(columns, origin, singular_values=sigma, explained_variance_ratio=fractions,
+                       baseline=reference, row=row, surface_amplitude_unit="m^2",
+                       surface_metric=metric, surface_eps1=eps1 if metric == "sobolev" else 1.0,
+                       surface_eps2=eps2)
         # Use one orthonormal coordinate for each common seam component.
         # This also keeps null-energy modes compatible with merged edges.
         ids = np.arange(xyz.size).reshape(xyz.shape)
@@ -294,17 +407,192 @@ class ModalBasis(YamlMixin):
         left, right = (ids[i][:, edges].ravel() for i in (0, 1))
         independent = np.ones(xyz.size, dtype=bool)
         independent[right] = False
-        delta = snapshots - origin
         delta[:, left] = (delta[:, left] + delta[:, right]) / np.sqrt(2.0)
-        pod = cls.from_svd(delta[:, independent], center=False, n_modes=n_modes, energy=energy)
+        pod = cls.from_svd(
+            delta[:, independent], center=False, n_modes=n_modes, energy=energy, solver=solver,
+            oversampling=oversampling, power_iterations=power_iterations, seed=seed,
+        )
         columns = np.zeros((xyz.size, len(pod.names)))
         columns[independent] = pod.basis
         columns[left] /= np.sqrt(2.0)
         columns[right] = columns[left]
         return replace(pod, basis=columns, origin=origin, baseline=reference, row=row)
 
+    @classmethod
+    def from_jacobian(
+        cls,
+        source: DesignVector | JacobianResult,
+        *,
+        x: ArrayLike | None = None,
+        n_modes: int | None = None,
+        energy: float = 0.99,
+        metric: _Metric = "area",
+        solver: Literal["auto", "full", "randomized"] = "auto",
+        method: Literal["auto", "analytic", "complex", "fd"] = "auto",
+        step: float | None = None,
+        complex_step: float = 1e-20,
+        oversampling: int = 10,
+        power_iterations: int = 2,
+        seed: int | np.random.Generator | None = None,
+        eps1: float = 1.0,
+        eps2: float | None = None,
+        length_scale: float | None = None,
+        length_ratio: float | None = None,
+        tie_edges: bool = True,
+        **sampling: Any,
+    ) -> Self:
+        """Extract the most surface-sensitive normalized parameter directions.
+
+        Parameters
+        ----------
+        source : DesignVector or JacobianResult
+            Vector to linearize or an existing Cartesian surface Jacobian (m).
+            A vector returns directions and origin in canonical physical units.
+            A Jacobian result returns both in normalized coordinates.
+        x : array_like, optional
+            Normalized evaluation point for a vector. Defaults to its `x0`.
+        n_modes, energy : int, float, optional
+            Explicit rank, or minimum fraction of the total squared spectrum.
+        metric : {"euclidean", "area", "sobolev"}
+            Use flat Cartesian samples, the surface mass, or mass plus stiffness.
+        solver : {"auto", "full", "randomized"}
+            Explicit randomized rank on a vector uses forward and adjoint
+            products and omits `explained_variance_ratio`. Energy truncation
+            assembles the Jacobian to measure exact total energy.
+        method, step, complex_step, **sampling
+            Differentiation and material sampling options of `jacobian`.
+        oversampling, power_iterations, seed
+            Randomized solver controls of `randomized_svd`.
+        eps1, eps2, length_scale, length_ratio
+            Sobolev weights and lengths as in `from_machines`.
+        tie_edges : bool, optional
+            Average coincident edge samples in area and Sobolev metrics.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=1)
+        >>> ModalBasis.from_jacobian(dv, n_modes=1, n_span=3, n_chord=5).basis.shape
+        (1, 1)
+        """
+        from .sensitivity import (
+            JacobianResult,
+            _analytic_columns,
+            _derivative_settings,
+            _positive,
+            _resolve_eps2,
+            _surface_column,
+            _surface_fe,
+            jacobian,
+        )
+
+        _metric_options(metric, eps1, eps2, length_scale, length_ratio)
+        _validate_energy(energy)
+        _validate_solver(solver)
+        oversampling, power_iterations = _iteration_counts(oversampling, power_iterations)
+        if not isinstance(tie_edges, (bool, np.bool_)):
+            raise SettingsError("Set tie_edges to True or False.")
+        matrix_free = False
+        if isinstance(source, DesignVector):
+            if not source.size:
+                raise SettingsError("Supply at least one active parameter to reduce a Jacobian.")
+            point, step, complex_step = _derivative_settings(
+                source, x, method, step, complex_step, sampling,
+            )
+            n_modes = _mode_count(n_modes, source.size)
+            matrix_free = solver == "randomized" and n_modes is not None
+            options = dict(x=point, method=method, step=step, complex_step=complex_step, **sampling)
+            if matrix_free:
+                xyz = source.sample_surface(point, **sampling)
+            else:
+                result = jacobian(source, outputs="surface", **options)
+                xyz = result.surface_xyz
+            origin = source.decode(point)
+        elif isinstance(source, JacobianResult):
+            if x is not None or sampling:
+                raise SettingsError("Use the evaluation point and sampling of the Jacobian result.")
+            if "surface" not in source.matrices or source.surface_xyz is None:
+                raise SettingsError("Request surface derivatives and coordinates before reduction.")
+            if not source.names:
+                raise SettingsError("Supply at least one active parameter to reduce a Jacobian.")
+            result, xyz, origin = source, source.surface_xyz, source.x
+        else:
+            raise SettingsError("Supply a DesignVector or a surface JacobianResult.")
+
+        fe = None if metric == "euclidean" else _surface_fe(xyz, tie_edges)
+        W = None if fe is None else fe.mass
+        if metric == "sobolev":
+            eps1 = _positive(eps1, "eps1")
+            W = fe.operator(eps1, _resolve_eps2(fe, eps1, eps2, length_scale, length_ratio))
+        ng = xyz.size // 3 if fe is None else W.shape[0]
+        n_params = len(source.names)
+        n_modes = _mode_count(n_modes, min(n_params, 3 * ng))
+        solver = _svd_solver(3 * ng, n_params, n_modes, solver, oversampling)
+
+        def compact(block: NDArray) -> NDArray:
+            block = block.reshape(-1, 3, block.shape[-1])
+            if fe is None:
+                return block
+            return np.stack([fe.average @ block[:, c] for c in range(3)], axis=1)
+
+        columns = None
+        if not matrix_free:
+            surface = _numeric(result.surface, "surface Jacobian")
+            if surface.shape != (xyz.size, n_params):
+                raise SettingsError("Supply a surface Jacobian with xyz.size rows and one "
+                                    "column per active parameter.")
+            columns = compact(surface)
+        elif method in ("auto", "analytic"):
+            analytic = _analytic_columns(source, point, sampling)
+            if len(analytic) == n_params:
+                columns = compact(np.column_stack([analytic[j] for j in range(n_params)]))
+        else:
+            analytic = {}
+
+        if columns is not None:
+            def forward(v: NDArray) -> NDArray:
+                return np.einsum("ncp,pk->nck", columns, v, optimize=True)
+
+            def adjoint(loads: NDArray) -> NDArray:
+                return np.einsum("ncp,nck->pk", columns, loads, optimize=True)
+        else:
+            def sample(p: NDArray) -> NDArray:
+                return source.sample_surface(p, **sampling)
+
+            def surface_columns():
+                # Coordinate stencils define one linear map, including at box corners.
+                for j in range(n_params):
+                    column, _, _ = _surface_column(
+                        source, sample, xyz, point, j, analytic, method, step, complex_step,
+                    )
+                    yield compact(column[:, None])[:, :, 0]
+
+            def forward(v: NDArray) -> NDArray:
+                velocities = np.zeros((ng, 3, v.shape[1]))
+                for column, coefficients in zip(surface_columns(), v, strict=True):
+                    velocities += column[:, :, None] * coefficients
+                return velocities
+
+            def adjoint(loads: NDArray) -> NDArray:
+                flat_loads = loads.reshape(3 * ng, -1)
+                return np.stack([column.ravel() @ flat_loads
+                                 for column in surface_columns()])
+
+        modes, sigma, fractions = _weighted_jacobian_svd(
+            forward, adjoint, n_params, ng, W, n_modes=n_modes, energy=energy, solver=solver,
+            oversampling=oversampling, power_iterations=power_iterations, seed=seed,
+            dense_jacobian=None if matrix_free else columns,
+        )
+        if isinstance(source, DesignVector):
+            modes = source._width[:, None] * modes
+        return cls(modes, origin, parameter_names=source.names, singular_values=sigma,
+                   explained_variance_ratio=fractions)
+
     def project(self, p: ArrayLike) -> NDArray:
-        """Return mode amplitudes of a physical point, in the least-squares sense.
+        """Return mode amplitudes by least squares in the basis's inner product.
+
+        Surface points are flattened XYZ in metres. Coefficients use the
+        surface basis's amplitude unit.
 
         Examples
         --------
@@ -317,6 +605,17 @@ class ModalBasis(YamlMixin):
     @cached_property
     def _projector(self) -> NDArray:
         v = self.basis
+        if self.surface_metric != "euclidean":
+            from .sensitivity import _resolve_eps2, _surface_fe
+
+            fe = _surface_fe(self.origin.reshape(self.surface_shape), tie_edges=True)
+            W = fe.mass
+            if self.surface_metric == "sobolev":
+                eps2 = _resolve_eps2(fe, self.surface_eps1, self.surface_eps2, None, None)
+                W = fe.operator(self.surface_eps1, eps2)
+            columns = v.reshape(-1, 3, v.shape[1])
+            weighted = [fe.average.T @ (W @ (fe.average @ columns[:, c])) for c in range(3)]
+            return np.stack(weighted, axis=1).reshape(v.shape).T
         if np.allclose(v.T @ v, np.eye(v.shape[1]), rtol=0, atol=8 * np.finfo(float).eps):
             return v.T
         return np.linalg.pinv(v)
@@ -371,6 +670,11 @@ class ModalBasis(YamlMixin):
                 explained_variance_ratio=self.explained_variance_ratio,
                 baseline=None if self.baseline is None else self.baseline.to_dict(),
                 row=self.row,
+                **({"surface_amplitude_unit": self.surface_amplitude_unit}
+                   if self.surface_amplitude_unit != "m" else {}),
+                **(dict(surface_metric=self.surface_metric, surface_eps1=self.surface_eps1,
+                        surface_eps2=self.surface_eps2)
+                   if self.surface_metric != "euclidean" else {}),
             )
         )
 
@@ -400,6 +704,8 @@ class DOEResult(ResultMixin):
     Sample rows stay aligned across arrays, reasons and machines. A rejected
     design may retain a successfully built machine. Disabled retention and
     failed builds have a None machine. Margins absent at a sample are NaN.
+    Pass the reference report's limits as `baseline_limits` to
+    `DesignVector.sample(..., limits=baseline_limits)` to keep DOE thresholds fixed.
 
     Examples
     --------
@@ -551,75 +857,6 @@ def _axes(span: ArrayLike | None, n_span: int, n_chord: int) -> tuple[NDArray, N
     if eta.ndim != 1 or not len(eta) or eta[0] < 0 or eta[-1] > 1 or np.any(np.diff(eta) <= 0):
         raise SettingsError("Supply increasing span fractions in [0, 1].")
     return eta, np.linspace(0, 1, n_chord)
-
-
-def _material(machine: Machine, row: int, eta: NDArray, u: NDArray) -> NDArray:
-    surface = machine.rows[row].surface
-    s = surface.span[0] + eta * np.ptp(surface.span)
-    return np.stack([surface.evaluate(side, s[:, None], u) for side in SIDES])
-
-
-def _resample(data: NDArray, s: NDArray, q: NDArray, span: NDArray, chord: NDArray) -> NDArray:
-    # Interpolate the displacement or its columns with the same polynomial
-    # degrees and not-a-knot conditions used by BladeSurface.
-    if not np.array_equal(q, chord):
-        data = CubicSpline(q, data, axis=2)(chord)
-    if not np.array_equal(s, span):
-        data = CubicSpline(s, data, axis=1)(span)
-    return data
-
-
-def _material_delta(surface: BladeSurface, data: NDArray, eta: NDArray, u: NDArray) -> NDArray:
-    return _resample(
-        data, surface.span, surface.chord, surface.span[0] + eta * np.ptp(surface.span), u
-    )
-
-
-@dataclass(frozen=True)
-class _Variable:
-    name: str
-    value: float
-    native: str
-    limits: tuple[float, float]
-    units: str
-    display: tuple[float, float]
-
-
-_UNIT = {"mm": ("m", 1e-3), "deg": ("rad", np.pi / 180)}
-
-
-def _variable(
-    name: str,
-    value: float,
-    native: str,
-    default: _Bound,
-    selected: _Bound | None,
-    *,
-    allowed: tuple[str, ...] | None = None,
-) -> _Variable:
-    bound = default if selected is None else selected
-    try:
-        if len(bound) not in (2, 3):
-            raise TypeError
-        lo, hi = _vector(bound[:2], 2, "bounds", complex_ok=False)
-        unit = bound[2] if len(bound) == 3 else native
-        canonical, factor = _UNIT.get(unit, (unit, 1.0))
-    except (TypeError, KeyError, IndexError) as exc:
-        raise SettingsError(f"Use (lower, upper[, units]) for {name}.") from exc
-    if canonical not in ((native,) if allowed is None else allowed):
-        raise SettingsError(f"Use compatible units for {name}; received {unit!r}.")
-    lower, upper = float(lo * factor), float(hi * factor)
-    if not np.isfinite(upper - lower) or not lower <= value <= upper or not lower < upper:
-        raise SettingsError(f"Choose increasing finite bounds containing the baseline for {name}.")
-    return _Variable(name, float(value), canonical, (lower, upper), unit, (float(lo), float(hi)))
-
-
-def _keys(mapping: Mapping | None, allowed: Sequence[str]) -> Mapping:
-    if mapping is None:
-        return {}
-    if not isinstance(mapping, Mapping) or set(mapping).difference(allowed):
-        raise SettingsError(f"Choose bound or configuration names from {', '.join(allowed)}.")
-    return mapping
 
 
 _SEGMENT = re.compile(r"(\w+)((?:\[\d+\])*)")
@@ -817,142 +1054,12 @@ def _field_model(model: FieldBlade, controls: Sequence[tuple], p: NDArray) -> Fi
     return replace(model, **updates) if updates else model
 
 
-_ENGINEERING = {
-    "sweep": ("m", ("m", "mprime", "chord"), 0.001),
-    "lean": ("rad", ("rad", "m", "pitch"), 0.025),
-    "restagger": ("rad", ("rad",), 0.025),
-    "recamber_le": ("rad", ("rad",), 0.025),
-    "recamber_te": ("rad", ("rad",), 0.025),
-    "thickness_scale": ("fraction", ("fraction",), 0.05),
-}
-_SLICE_UNITS = {
-    "shift_mprime": "mprime",
-    "shift_theta": "rad",
-    "twist": "rad",
-    "chord_scale": "fraction",
-    "camber": "mprime",
-    "thickness": "fraction",
-}
-
-
 def _spec(model: _Blade) -> dict:
     return {"type": type(model).__name__, "data": model.to_dict()}
 
 
 def _read_model(record: Mapping) -> _Blade:
     return _MODELS[record["type"]].from_dict(record["data"])
-
-
-@dataclass(frozen=True, eq=False)
-class _Slices:
-    shape: tuple[int, int, int]
-    stacking: float
-    controls: tuple[tuple[str, int], ...]
-
-    def columns(self, machine: Machine, row: int) -> NDArray:
-        lattice = _Lattice(machine, row, _samples(machine, row), self.shape)
-        q, eta, theta = [
-            a + b * c for a, b, c in zip(lattice.origin, lattice.axes, lattice.widths, strict=True)
-        ]
-        ends = []
-        for edge in (0, -1):
-            ends.append(
-                np.mean(
-                    [
-                        np.column_stack([np.interp(eta, trace[:, 1], trace[:, j]) for j in (0, 2)])
-                        for trace in lattice.coords[:, :, edge]
-                    ],
-                    axis=0,
-                )
-            )
-        chord = ends[1] - ends[0]
-        norm = np.linalg.norm(chord, axis=1)
-        if np.any(norm == 0):
-            raise GeometryError("Use distinct leading and trailing edges for slice modes.")
-        direction = chord / norm[:, None]
-        vertices = np.stack(np.meshgrid(q, theta, indexing="ij"), axis=-1)
-        offset = vertices[:, None, :, :] - (ends[0] + self.stacking * chord)[None, :, None, :]
-        along = np.sum(offset * direction[None, :, None, :], axis=-1)
-        projection = along[..., None] * direction[None, :, None, :]
-        fraction = np.clip(along / norm[None, :, None] + self.stacking, 0, 1)
-        perpendicular = np.stack((-direction[:, 1], direction[:, 0]), axis=-1)
-        profiles = {
-            "shift_mprime": np.broadcast_to((1.0, 0.0), offset.shape),
-            "shift_theta": np.broadcast_to((0.0, 1.0), offset.shape),
-            "twist": offset,
-            "chord_scale": projection,
-            "thickness": offset - projection,
-            "camber": (4 * fraction * (1 - fraction))[..., None] * perpendicular[None, :, None, :],
-        }
-        matrix = np.zeros((*offset.shape, len(self.controls)))
-        for j, (mode, i) in enumerate(self.controls):
-            matrix[:, i, :, :, j] = profiles[mode][:, i]
-        return matrix
-
-    def evaluate(self, matrix: NDArray, p: NDArray) -> tuple[NDArray, NDArray]:
-        # Scale or camber the slice first, then rotate it, then translate it.
-        jac = matrix.copy()
-        control = np.zeros((*self.shape, 2))
-        for i in range(self.shape[1]):
-            twist = next((j for j, k in enumerate(self.controls) if k == ("twist", i)), None)
-            columns = [
-                j
-                for j, (mode, n) in enumerate(self.controls)
-                if n == i and mode in ("chord_scale", "thickness", "camber")
-            ]
-            if twist is not None:
-                angle = p[twist]
-                c, s = np.cos(angle), np.sin(angle)
-                rotation = np.array([[c, s], [-s, c]])
-                tangent = np.array([[-s, c], [-c, -s]])
-                local = matrix[:, i, :, :, twist]
-                scaled = local + matrix[:, i][..., columns] @ p[columns]
-                control[:, i] += local @ np.array([[c - 1, s], [-s, c - 1]])
-                jac[:, i, :, :, twist] = scaled @ tangent
-                for j in columns:
-                    jac[:, i, :, :, j] = matrix[:, i, :, :, j] @ rotation
-        active = [j for j, (mode, _) in enumerate(self.controls) if mode != "twist"]
-        control += jac[..., active] @ p[active]
-        return control, jac.reshape(control.size, len(p))
-
-
-def _selection(selection: bool | Sequence[int], n: int, label: str) -> tuple[int, ...]:
-    if selection is True:
-        return tuple(range(n))
-    if selection is False:
-        return ()
-    try:
-        indices = tuple(_count(i, f"{label} index", 0) for i in selection)
-    except TypeError as exc:
-        raise SettingsError(f"Supply True, False or a sequence of {label} indices.") from exc
-    if any(i >= n for i in indices) or len(set(indices)) != len(indices):
-        raise SettingsError(f"Select distinct {label} indices in [0, {n - 1}].")
-    return indices
-
-
-def _slice_settings(settings: Mapping) -> _Slices:
-    _keys(settings, (*_SLICE_UNITS, "modes", "lattice_shape", "stacking"))
-    shape = FFDModifier(np.zeros((*settings.get("lattice_shape", (5, 4, 3)), 2)))
-    shape = shape.control_lattice.shape[:3]
-    stacking = settings.get("stacking", 0.5)
-    if not isinstance(stacking, (int, float)) or not 0 <= stacking <= 1:
-        raise SettingsError("Use a slice stacking fraction in [0, 1].")
-    modes = settings.get("modes")
-    selected = (
-        {k: True for k in modes}
-        if modes is not None
-        else {k: settings[k] for k in _SLICE_UNITS if k in settings}
-    )
-    _keys(selected, tuple(_SLICE_UNITS))
-    return _Slices(
-        shape,
-        stacking,
-        tuple(
-            (k, i)
-            for k, indices in selected.items()
-            for i in _selection(True if indices is None else indices, shape[1], k)
-        ),
-    )
 
 
 def _interp(x: NDArray, knots: NDArray, values: NDArray) -> NDArray:
@@ -1314,9 +1421,16 @@ class DesignVector(YamlMixin):
             else:
                 control, value, unit = _blade_control(blade, name)
                 width = max(abs(value) * 0.1, 0.001 if unit == "m" else 0.02)
-            variables.append(
-                _variable(name, value, unit, (value - width, value + width), bounds.get(name))
-            )
+            lo, hi = value - width, value + width
+            if (
+                isinstance(blade, ParametricBlade)
+                and isinstance(blade.sections.thickness, SmoothPeak)
+                and control in (("section", "thickness", "t_in"), ("section", "thickness", "t_out"))
+            ):
+                # Zero is a valid endpoint thickness and needs a one-sided probe.
+                lo = max(lo, 0.0)
+                hi = min(hi, np.nextafter(blade.sections.thickness.t_max, 0.0))
+            variables.append(_variable(name, value, unit, (lo, hi), bounds.get(name)))
             controls.append(control)
         if not field and len(set(controls)) != len(controls):
             raise SettingsError("Choose each blade control only once.")
@@ -1339,6 +1453,16 @@ class DesignVector(YamlMixin):
         stacking: Stacking = "centroid",
         le_extent: float = 0.25,
         te_extent: float = 0.25,
+        le_thickness_extent: float = 0.15,
+        te_thickness_extent: float = 0.20,
+        te_wedge_extent: float = 0.20,
+        camber_center: float = 0.5,
+        camber_width: float = 0.4,
+        suction_center: float = 0.5,
+        suction_width: float = 1.0,
+        pressure_center: float = 0.5,
+        pressure_width: float = 1.0,
+        edge_preserve_stagger: bool = False,
         bumps: BumpModifier | Sequence[HicksHenneBump | BSplineBump] | None = None,
         ffd: FFDModifier | tuple[int, int, int] | None = None,
         dmffd: FFDModifier | None = None,
@@ -1349,7 +1473,11 @@ class DesignVector(YamlMixin):
         Engineering controls use `law[i]` and share the façade's physical
         conversion. Metre and local chord bounds for sweep use the exact
         stream-surface integral at evaluation. Lean supports rad, m or pitch.
+        Edge thickness and wedge extents and the camber and side thickness
+        windows are chord fractions. Edge sweep can preserve the chord angle.
         The bounds may use a group name or an individual coordinate name.
+        Default metre half-widths are 2% of midspan chord for sweep and
+        0.2% for bump weights and DMFFD targets.
         Bump weights use metres and `weights[i]`. A lattice shape varies its
         interior nodes (all nodes along axes of length two). A supplied
         lattice varies all its controls from zero displacement. Indices use `ffd[i][j][k].dmprime`
@@ -1365,117 +1493,49 @@ class DesignVector(YamlMixin):
         >>> dv.names
         ('lean[0]', 'lean[1]')
         """
-        _samples(machine, row)
-        stations = _count(stations, "engineering station count")
-        Modification(stacking=stacking, le_extent=le_extent, te_extent=te_extent)
-        configured = any(v is not None for v in (bumps, ffd, dmffd, slice_modes))
-        laws = tuple(_ENGINEERING) if laws is None and not configured else tuple(laws or ())
-        laws = tuple("restagger" if x == "stagger" else x for x in laws)
-        _names(laws, ("",) * len(laws))
-        if set(laws) - _ENGINEERING.keys():
-            raise SettingsError(f"Choose engineering laws from {', '.join(_ENGINEERING)}.")
-        if sum(x is not None for x in (ffd, dmffd, slice_modes)) > 1:
-            raise SettingsError("Choose one direct lattice, DMFFD or slice-mode parameterization.")
-        if bumps is not None and not isinstance(bumps, BumpModifier):
-            bumps = tuple(bumps)
-            bumps = BumpModifier(bumps, np.zeros(len(bumps)))
-        shape_only = ffd is not None and not isinstance(ffd, FFDModifier)
-        if shape_only:
-            try:
-                ffd = FFDModifier(np.zeros((*ffd, 2)))
-            except (ValueError, TypeError) as exc:
-                raise SettingsError(
-                    "Supply three integer FFD lattice dimensions of at least two."
-                ) from exc
-        if dmffd is not None:
-            if not isinstance(dmffd, FFDModifier) or dmffd._target_response is None:
-                raise SettingsError("Supply an FFDModifier.from_surface_targets result for DMFFD.")
-            ffd = dmffd
-        slices = _slice_settings(slice_modes) if slice_modes is not None else None
-        if slices is not None:
-            ffd = FFDModifier(np.zeros((*slices.shape, 2)))
-        elif ffd is not None:
-            # The modifier provides the lattice topology or target response.
-            # Each design vector defines displacement from the supplied machine.
-            ffd = replace(ffd, control_lattice=np.zeros_like(ffd.control_lattice))
-        variables, groups = [], {}
-        bounds = bounds or {}
-        allowed_keys = set()
-
-        def add(group, name, value, unit, width, allowed=None):
-            allowed_keys.update((group, name))
-            variables.append(
-                _variable(
-                    name,
-                    value,
-                    unit,
-                    (value - width, value + width),
-                    bounds.get(name, bounds.get(group)),
-                    allowed=allowed,
-                )
-            )
-            groups.setdefault(group, []).append(len(variables) - 1)
-
-        for key in laws:
-            unit, allowed, width = _ENGINEERING[key]
-            for i in range(stations):
-                add(key, f"{key}[{i}]", 0.0, unit, width, allowed)
-            if len({variables[i].native for i in groups[key]}) != 1:
-                raise SettingsError(f"Use a common physical unit for all {key} stations.")
-        if bumps is not None:
-            for i, weight in enumerate(bumps.weights):
-                add("weights", f"weights[{i}]", weight, "m", 1e-4)
-        indices = ()
-        target = ffd is not None and ffd._target_response is not None
-        if slices is not None:
-            for mode, i in slices.controls:
-                add(mode, f"{mode}[{i}]", 0.0, _SLICE_UNITS[mode], 0.02)
-        elif target:
-            response = ffd._target_response
-            for i in range(response.shape[1]):
-                add("target", f"target[{i // 3}].{'xyz'[i % 3]}", 0.0, "m", 1e-4)
-        elif ffd is not None:
-            shape = ffd.control_lattice.shape
-            indices = tuple(
-                index
-                for index in np.ndindex(shape)
-                if not shape_only
-                or all(n <= 2 or 0 < i < n - 1 for i, n in zip(index[:3], shape[:3], strict=True))
-            )
-            for i, j, k, c in indices:
-                suffix = ("dmprime", "dtheta")[c]
-                add(
-                    "ffd",
-                    f"ffd[{i}][{j}][{k}].{suffix}",
-                    ffd.control_lattice[i, j, k, c],
-                    ("mprime", "rad")[c],
-                    0.005,
-                    ("mprime", "rad") if c == 0 else ("rad",),
-                )
-        _keys(bounds, tuple(sorted(allowed_keys)))
-        bump_count = 0 if bumps is None else len(bumps.weights)
-        split = len(laws) * stations
-        state = SimpleNamespace(
-            machine=machine,
-            laws=laws,
-            stations=stations,
-            stacking=stacking,
-            le_extent=le_extent,
-            te_extent=te_extent,
-            bumps=bumps,
-            ffd=ffd,
-            slices=slices,
-            indices=indices,
-            shape_only=shape_only,
-            split=split,
-            bump_count=bump_count,
-            groups=groups,
+        engineering = dict(
+            stacking=stacking, le_extent=le_extent, te_extent=te_extent,
+            le_thickness_extent=le_thickness_extent, te_thickness_extent=te_thickness_extent,
+            te_wedge_extent=te_wedge_extent, camber_center=camber_center, camber_width=camber_width,
+            suction_center=suction_center, suction_width=suction_width,
+            pressure_center=pressure_center, pressure_width=pressure_width,
+            edge_preserve_stagger=edge_preserve_stagger,
         )
-        initial = []
-        if bumps is not None and any(bumps.weights):
-            initial.append(bumps)
-        baseline = CompositeModifier(tuple(initial)).apply(machine, row=row) if initial else machine
-        return cls(tuple(variables), "modification", row, baseline, state)
+        variables, state = _bind_modification(
+            machine, row, laws, stations, bounds, engineering, bumps, ffd, dmffd, slice_modes
+        )
+        dv = cls(variables, "modification", row, machine, state)
+        if state.bumps is not None and any(state.bumps.weights):
+            return replace(dv, _reference=CompositeModifier(dv._operations(dv._p0)).apply(
+                machine, row=row
+            ))
+        return dv
+
+    @classmethod
+    def from_modifier(
+        cls, builder: Modifier, *,
+        bounds: Mapping[str, _Bound] | None = None, stations: int | None = None,
+    ) -> Self:
+        """Expose a builder's engineering, bump and FFD controls in their original order.
+
+        The nominal geometry is the builder's unchecked build. Engineering laws
+        use their original spline controls unless `stations` requests an exact
+        re-expression with a different number of controls (one to six).
+        Bounds use the control's physical units, with optional mm or deg
+        display units. Multiple build groups prefix names with `stage<i>.`.
+        Metre defaults use the baseline midspan chord as in modification().
+        DMFFD uses the minimum-norm nominal target offsets represented by its
+        control lattice. Any remaining lattice offset is held fixed.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.from_modifier(Modifier(load("rotor37")).lean(0.01))
+        >>> dv.decode(dv.x0).tolist()
+        [0.01]
+        """
+        variables, state = _bind_modifier(builder, bounds, stations)
+        return cls(variables, "modification", builder.row, builder.build(check=False), state)
 
     @classmethod
     def channel(
@@ -1587,40 +1647,19 @@ class DesignVector(YamlMixin):
         return self._state.slices.columns(self._state.machine, self.row)
 
     def _operations(self, p: NDArray) -> tuple:
-        s = self._state
-        ops = []
-        if s.laws and np.any(p[: s.split]):
-            builder = Modifier(
-                s.machine, self.row, _pivot=s.stacking, _extents=(s.le_extent, s.te_extent)
-            )
-            for name in s.laws:
-                indices = s.groups[name]
-                value = p[indices]
-                law = (
-                    SpanLaw(value)
-                    if s.stations <= 6
-                    else np.column_stack((np.linspace(0, 1, s.stations), value))
-                )
-                builder = builder._with(
-                    "stagger" if name == "restagger" else name,
-                    law,
-                    self._variables[indices[0]].native,
-                )
-            ops.append(builder._engineering())
-        if s.bumps is not None:
-            ops.append(replace(s.bumps, weights=p[s.split : s.split + s.bump_count]))
-        if s.ffd is not None:
-            values = p[s.split + s.bump_count :]
-            if s.slices is not None:
-                controls, _ = s.slices.evaluate(self._slice_columns, values)
-            else:
-                controls = s.ffd.control_lattice.copy()
-                if s.ffd._target_response is not None:
-                    controls += (s.ffd._target_response @ values).reshape(controls.shape)
-                elif s.indices:
-                    controls[tuple(zip(*s.indices, strict=True))] = values
-            ops.append(replace(s.ffd, control_lattice=controls))
-        return tuple(ops)
+        return tuple(step.operation for step in self._modification_steps(p))
+
+    def _modification_steps(self, p, identity=None):
+        return _modification_steps(self, p, identity)
+
+    def _replay_steps(self, machine, bindings, p, identity):
+        return _replay_steps(self, machine, bindings, p, identity)
+
+    def _replay_at(self, p, *, build=False, jacobian=False):
+        return _replay_at(self, p, build=build, jacobian=jacobian)
+
+    def _modifier_tangent(self, operator, steps, machine, samples, jac):
+        return _modifier_tangent(self, operator, steps, machine, samples, jac)
 
     @cached_property
     def _nominal_follow(self) -> Machine:
@@ -1666,11 +1705,7 @@ class DesignVector(YamlMixin):
             )
             return self._blade_at(p).build(s.channel, row=s.layout, **kwargs)
         if self.route == "modification":
-            operations = self._operations(p)
-            if not operations:
-                return s.machine
-            operator = operations[0] if len(operations) == 1 else CompositeModifier(operations)
-            return operator.apply(s.machine, row=self.row)
+            return _build_modification(self, p)
         if self.route == "channel":
             current = _channel_model(s.channel, s.controls, p)
             return self._follow(current) if s.rows is None else current.build(s.rows)
@@ -1788,21 +1823,7 @@ class DesignVector(YamlMixin):
         if self.route == "channel":
             return self._sample_channel(p, eta, u, edge_points)
         if self.route == "modification":
-            if np.any(p.imag):
-                jac = self._jac_at(p.real, eta, u, edge_points)
-                if jac is None:
-                    raise SettingsError("Use real steps for engineering or composed modifications.")
-                xyz = self._sample_at(p.real, eta, u, edge_points)
-                return xyz + 1j * (jac @ p.imag).reshape(xyz.shape)
-            ops = self._operations(p.real)
-            xyz = _material(s.machine, self.row, eta, u)
-            if not ops:
-                return xyz
-            operator = ops[0] if len(ops) == 1 else CompositeModifier(ops)
-            surface = s.machine.rows[self.row].surface
-            return xyz + _material_delta(
-                surface, _stack(operator.displacement(s.machine, row=self.row)), eta, u
-            )
+            return _sample_modification(self, p, eta, u, edge_points)
         if s.parent is None:
             surface = self.baseline.rows[self.row].surface
             delta = (s.basis.basis @ p).reshape(s.basis.surface_shape)
@@ -1825,8 +1846,8 @@ class DesignVector(YamlMixin):
         Select material span stations via `span` or a uniform count. Chord count
         includes edge stations. Loft routes sample the analytic section before
         fitting a surface. Modifier and POD routes interpolate on the baseline
-        material grid. Smooth loft and analytic channel controls accept complex
-        steps; real-only field inversions and engineering transforms use real steps.
+        material grid. Smooth loft, channel and analytic modifier controls accept
+        complex steps. Field inversions use real steps.
         A multi-row channel vector samples its selected row.
 
         Examples
@@ -1841,6 +1862,23 @@ class DesignVector(YamlMixin):
         if np.iscomplexobj(p) and not np.iscomplexobj(xyz):
             return xyz.astype(complex)
         return xyz
+
+    def embed_points(self, xyz: ArrayLike, **kw: Any) -> PointSet:
+        """Embed external Cartesian points (m) on the baseline design.
+
+        See `PointSet.embed` for material sampling, projection and weights.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.modification(load("rotor37"), laws=())
+        >>> xyz = dv.sample_surface(dv.x0)[0, 1, :3]
+        >>> dv.embed_points(xyz).n_points
+        3
+        """
+        from .pointset import PointSet
+
+        return PointSet.embed(self, xyz, **kw)
 
     def _jac_at(
         self,
@@ -1876,22 +1914,7 @@ class DesignVector(YamlMixin):
         if self.route == "channel":
             return None
         if self.route == "modification":
-            if s.laws or (s.bumps is not None and s.ffd is not None):
-                return None
-            (op,) = self._operations(p)
-            surface = s.machine.rows[self.row].surface
-            if s.slices is not None:
-                _, columns = s.slices.evaluate(self._slice_columns, p)
-                jac = op.surface_jacobian(s.machine, row=self.row) @ columns
-            else:
-                jac = op.surface_jacobian(s.machine, row=self.row)
-                if s.indices:
-                    idx = np.ravel_multi_index(
-                        tuple(zip(*s.indices, strict=True)), op.control_lattice.shape
-                    )
-                    jac = jac[:, idx]
-            field = jac.reshape(2, len(surface.span), len(surface.chord), 3, len(p))
-            return _material_delta(surface, field, eta, u).reshape(-1, len(p))
+            return _modification_jacobian(self, p, eta, u)
         if s.parent is None:
             field = s.basis.basis.reshape(*s.basis.surface_shape, len(p))
             surface = self.baseline.rows[self.row].surface
@@ -1901,7 +1924,10 @@ class DesignVector(YamlMixin):
             return None
         if self.route == "frozen":
             return result[:, s.active]
-        return result @ s.basis.basis
+        valid = np.isfinite(result).all(axis=0)
+        matrix = result[:, valid] @ s.basis.basis[valid]
+        matrix[:, np.any(s.basis.basis[~valid] != 0, axis=0)] = np.nan
+        return matrix
 
     def surface_jacobian(
         self,
@@ -1929,6 +1955,10 @@ class DesignVector(YamlMixin):
         ...     dv.sample_surface(dv.x0, **opts).size, len(dv))
         True
         """
+        jac = self._surface_columns(x, span, n_span, n_chord, edge_points)
+        return None if jac is None or not np.isfinite(jac).all() else jac
+
+    def _surface_columns(self, x, span=None, n_span=None, n_chord=None, edge_points=None):
         p = self.decode(_vector(x, self.size, "normalized vector", complex_ok=False))
         jac = self._jac_at(p, *self._sampling_args(span, n_span, n_chord, edge_points))
         return None if jac is None else jac * self._width
@@ -1976,29 +2006,40 @@ class DesignVector(YamlMixin):
         basis: ModalBasis | ArrayLike,
         *,
         bounds: Mapping[str, _Bound] | ArrayLike | None = None,
+        allow_extrapolation: bool = False,
     ) -> Self:
-        """Reduce the vector to normalized modal amplitudes around its baseline.
+        """Reduce the vector to normalized modal amplitudes around the mode origin.
 
         A matrix acts on canonical physical parameters. Supply one
         (lower, upper) pair per mode or map names to bounds. Default parameter
-        mode bounds give each column a share of the parent box. Surface POD
-        modes have amplitudes in metres.
+        mode bounds give each column a share of the parent box. An explicit
+        parameter origin may be any point in that box. Surface bounds use
+        the basis's amplitude unit.
+        Set `allow_extrapolation=True` to permit parameter bounds whose
+        affine image extends past the parent box in canonical units.
 
         Examples
         --------
-        >>> modes = dv.with_modal_basis(np.eye(len(dv)))  # doctest: +SKIP
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=1)
+        >>> dv.with_modal_basis([[1.]]).size
+        1
         """
         if not isinstance(basis, ModalBasis):
             basis = ModalBasis(basis, self._p0, parameter_names=self.names)
+        if not isinstance(allow_extrapolation, (bool, np.bool_)):
+            raise SettingsError("Set allow_extrapolation to True or False.")
         surface = basis.baseline is not None
         if surface and basis.baseline is not self.baseline:
             reference = _matching_surface(self.baseline, basis.baseline, basis.row)
             basis = replace(basis, origin=_stack(reference.samples).ravel(), baseline=self.baseline)
         if not surface and (
-            not np.array_equal(basis.origin, self._p0)
+            basis.origin.shape != self._p0.shape
+            or np.any(basis.origin < self.bounds[:, 0])
+            or np.any(basis.origin > self.bounds[:, 1])
             or (basis.parameter_names is not None and basis.parameter_names != self.names)
         ):
-            raise SettingsError("Align the modal origin and parameter names with this baseline.")
+            raise SettingsError("Use the parent parameter names and an origin in the parent box.")
         if bounds is None or isinstance(bounds, Mapping):
             requested = _keys(bounds, basis.names)
         else:
@@ -2011,18 +2052,28 @@ class DesignVector(YamlMixin):
             if len(requested) < len(basis.names)
             else ((0.0, 1.0),) * len(basis.names)
         )
-        unit = "m" if surface else "fraction"
+        unit = basis.surface_amplitude_unit if surface else "fraction"
         variables = tuple(
             _variable(k, 0.0, unit, default, requested.get(k))
             for k, default in zip(basis.names, defaults, strict=True)
         )
+        if not surface and not allow_extrapolation:
+            lo, hi = np.asarray([variable.limits for variable in variables]).T
+            left, right = basis.basis * lo, basis.basis * hi
+            image_lo = basis.origin + np.minimum(left, right).sum(axis=1)
+            image_hi = basis.origin + np.maximum(left, right).sum(axis=1)
+            parent_lo, parent_hi = self.bounds.T
+            tol = 1e-12 * np.maximum(1.0, np.maximum(abs(parent_lo), abs(parent_hi)))
+            if np.any((image_lo < parent_lo - tol) | (image_hi > parent_hi + tol)):
+                raise SettingsError("Keep the modal box inside the parent bounds or set "
+                                    "allow_extrapolation=True.")
         parent = None if surface else self
         state = SimpleNamespace(parent=parent, basis=basis)
         return type(self)(
             variables,
             "modal",
             basis.row if surface else self.row,
-            basis.baseline if surface else self.baseline,
+            basis.baseline if surface else self._build(basis.origin),
             state,
             self._sampling,
         )
@@ -2034,26 +2085,45 @@ class DesignVector(YamlMixin):
         n_modes: int | None = None,
         energy: float = 0.99,
         bounds: Mapping[str, _Bound] | ArrayLike | None = None,
+        solver: Literal["auto", "full", "randomized"] = "auto",
+        oversampling: int = 10,
+        power_iterations: int = 2,
+        seed: int | np.random.Generator | None = None,
+        metric: _Metric = "euclidean",
+        eps1: float = 1.0,
+        eps2: float | None = None,
+        length_scale: float | None = None,
+        length_ratio: float | None = None,
     ) -> Self:
         """Learn a parameter or surface POD basis anchored to this vector's baseline.
 
         Numeric snapshots are rows in canonical physical units. Machines must
         share the reference material grid. Surface mode bounds default to the
         observed amplitude range, including zero. Each retained mode requires
-        resolved variation relative to the baseline.
+        resolved variation relative to the baseline. Surface metrics and
+        weights follow `ModalBasis.from_machines`, with `length_scale` in m.
 
         Examples
         --------
-        >>> reduced = dv.from_svd([dv.baseline, modified], n_modes=1)  # doctest: +SKIP
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=1)
+        >>> dv.from_svd([dv.decode(dv.x0), dv.decode([.6])], n_modes=1).size
+        1
         """
         data = samples_or_machines
+        options = dict(n_modes=n_modes, energy=energy, solver=solver, oversampling=oversampling,
+                       power_iterations=power_iterations, seed=seed)
         if isinstance(data, Sequence) and len(data) and isinstance(data[0], Machine):
             basis = ModalBasis.from_machines(
-                data, row=self.row, baseline=self.baseline, n_modes=n_modes, energy=energy
+                data, row=self.row, baseline=self.baseline, metric=metric, eps1=eps1,
+                eps2=eps2, length_scale=length_scale, length_ratio=length_ratio, **options,
             )
         else:
+            _metric_options(metric, eps1, eps2, length_scale, length_ratio)
+            if metric != "euclidean":
+                raise SettingsError("Supply machine snapshots to use an area or Sobolev metric.")
             basis = ModalBasis.from_svd(
-                data, origin=self._p0, n_modes=n_modes, energy=energy, parameter_names=self.names
+                data, origin=self._p0, parameter_names=self.names, **options,
             )
         sigma = basis.singular_values
         if sigma[0] == 0:
@@ -2074,6 +2144,85 @@ class DesignVector(YamlMixin):
             hi = np.maximum(amplitudes.max(axis=0), 0)
             bounds = np.column_stack((lo, hi))
         return self.with_modal_basis(basis, bounds=bounds)
+
+    def from_jacobian(
+        self,
+        *,
+        x: ArrayLike | None = None,
+        n_modes: int | None = None,
+        energy: float = 0.99,
+        metric: _Metric = "area",
+        solver: Literal["auto", "full", "randomized"] = "auto",
+        bounds: Mapping[str, _Bound] | ArrayLike | None = None,
+        **kw: Any,
+    ) -> Self:
+        """Reduce to modes of the surface Jacobian (m per normalized parameter).
+
+        The reduced vector's zero-amplitude geometry is the parent geometry
+        at `x`, which defaults to `self.x0`. Options in `kw` go to
+        `ModalBasis.from_jacobian`. Bounds apply to the dimensionless mode
+        amplitudes. Request only modes within the numerical rank.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=1)
+        >>> reduced = dv.from_jacobian(n_modes=1, n_span=3, n_chord=5)
+        >>> reduced.to_machine(reduced.x0) is dv.baseline
+        True
+        """
+        basis = ModalBasis.from_jacobian(
+            self, x=x, n_modes=n_modes, energy=energy, metric=metric, solver=solver, **kw,
+        )
+        sigma = basis.singular_values
+        if sigma[0] == 0:
+            raise SettingsError("Jacobian reduction requires nonzero surface sensitivity.")
+        cutoff = np.finfo(float).eps * self.size
+        if np.any(sigma / sigma[0] <= cutoff):
+            raise SettingsError("Jacobian modes exceed the numerical rank. Request fewer modes.")
+        return self.with_modal_basis(basis, bounds=bounds)
+
+    def from_active_subspace(
+        self,
+        gradients: ArrayLike | Mapping[str, ArrayLike],
+        *,
+        bounds: Mapping[str, _Bound] | ArrayLike | None = None,
+        **kw: Any,
+    ) -> Self:
+        """Reduce the vector to active modes around its nominal geometry.
+
+        Parameters
+        ----------
+        gradients : array_like or mapping of str to array_like
+            Sampled objective gradients. By default derivatives are with respect
+            to dimensionless box coordinates. With `coordinate="physical"`,
+            use canonical parent units (e.g. m or rad for blade controls).
+        bounds : mapping or array_like, optional
+            Bounds on the dimensionless mode amplitudes.
+        **kw : Any
+            Options passed to `active_subspace`, with the design vector bound
+            to this instance.
+
+        Returns
+        -------
+        DesignVector
+            Reduced vector whose zero amplitudes give the nominal geometry.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=2)
+        >>> dv.from_active_subspace([[1., 0.], [2., 0.]]).size
+        1
+        """
+        from .subspace import active_subspace
+
+        if "dv" in kw:
+            raise SettingsError("Omit dv when calling DesignVector.from_active_subspace.")
+        result = active_subspace(gradients, dv=self, **kw)
+        if result.eigenvalues[0] <= 0:
+            raise SettingsError("Active subspace requires nonzero positive spectral energy.")
+        return self.with_modal_basis(result.to_modal_basis(self), bounds=bounds)
 
     def sample(
         self,
@@ -2185,14 +2334,14 @@ class DesignVector(YamlMixin):
                     "Use a Channel or Machine to serialize a blade with row layouts."
                 )
             config = dict(blade=_spec(s.blade), channel=channel, layout=s.layout)
+        elif self.route == "modification" and hasattr(s, "replay"):
+            config = dict(builder=s.builder.to_dict(), stations=s.stations)
         elif self.route == "modification":
             config = dict(
                 machine=s.machine.to_dict(),
                 laws=s.laws,
                 stations=s.stations,
-                stacking=s.stacking,
-                le_extent=s.le_extent,
-                te_extent=s.te_extent,
+                **s.engineering,
                 bumps=s.bumps.to_dict() if s.bumps is not None else None,
                 ffd=s.ffd.to_dict() if s.ffd is not None else None,
                 shape_only=s.shape_only,
@@ -2285,6 +2434,9 @@ class DesignVector(YamlMixin):
                     edge_points=edge_points,
                 )
             if route == "modification":
+                if "builder" in config:
+                    return cls.from_modifier(Modifier.from_dict(config["builder"]),
+                                             bounds=bounds, stations=config.get("stations"))
                 machine = _machine_record(config.pop("machine"))
                 if config["bumps"] is not None:
                     config["bumps"] = BumpModifier.from_dict(config["bumps"])
@@ -2311,10 +2463,14 @@ class DesignVector(YamlMixin):
             if route == "modal":
                 basis = ModalBasis.from_dict(config["basis"])
                 if config["parent"] is not None:
-                    return cls.from_dict(config["parent"]).with_modal_basis(basis, bounds=bounds)
+                    # A saved recipe already specifies its exact amplitude bounds.
+                    return cls.from_dict(config["parent"]).with_modal_basis(
+                        basis, bounds=bounds, allow_extrapolation=True,
+                    )
                 if basis.baseline is not None:
                     variables = tuple(
-                        _variable(k, 0.0, "m", (-1e-3, 1e-3), bounds[k]) for k in basis.names
+                        _variable(k, 0.0, basis.surface_amplitude_unit, (-1e-3, 1e-3), bounds[k])
+                        for k in basis.names
                     )
                     return cls(
                         variables,

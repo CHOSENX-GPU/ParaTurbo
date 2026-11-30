@@ -16,10 +16,19 @@ from paraturbo.geometry.stream import StreamSurface as PhysicalStream
 
 from ._math import Scalar, angle, cross, directions, gauss_nodes, interval, norm, normal, polynomial
 from .camber import Camber, MetalAngleSpline
-from .edges import Circle, CurvatureContinuous, Cut, Ellipse, Round, Sharp, _cap
+from .edges import (
+    Circle,
+    CurvatureContinuous,
+    CurvatureSlopeContinuous,
+    Cut,
+    Ellipse,
+    Round,
+    Sharp,
+    _cap,
+)
 from .thickness import BSpline, Thickness
 
-_Leading = Circle | Ellipse | CurvatureContinuous
+_Leading = Circle | Ellipse | CurvatureContinuous | CurvatureSlopeContinuous
 _Trailing = Round | Cut | Sharp
 _Curve = Callable[[NDArray], NDArray]
 
@@ -174,10 +183,12 @@ class SectionProperties:
     theta_out: Scalar
 
 
-def _jet(curve: _Curve, u: NDArray, *, bounded: bool = False) -> tuple[NDArray, NDArray]:
+def _jet(
+    curve: _Curve, u: NDArray, *, bounded: bool = False, step: float = 1e-4
+) -> tuple[NDArray, NDArray]:
     # Fourth-order centered jets. At a native side endpoint, use the
     # corresponding fourth-order one-sided stencil within the section.
-    h = 1e-4
+    h = step
     shape = u[..., None]
     forward = bounded & (shape.real < 2 * h)
     backward = bounded & (shape.real > 1 - 2 * h)
@@ -197,6 +208,15 @@ def _jet(curve: _Curve, u: NDArray, *, bounded: bool = False) -> tuple[NDArray, 
         np.sum(w1[..., None] * value, axis=-2) / (12 * h),
         np.sum(w2[..., None] * value, axis=-2) / (12 * h * h),
     )
+
+
+def _jerk(curve: _Curve, u: NDArray, *, direction: int, step: float) -> NDArray:
+    """Evaluate the third derivative using a second-order inward stencil."""
+    stencil = direction * np.arange(5)
+    w3 = direction * np.array([-2.5, 9.0, -12.0, 7.0, -1.5])
+    value = curve(u[..., None] + step * stencil)
+    value = value - value[..., :1, :]
+    return np.sum(w3[..., None] * value, axis=-2) / step**3
 
 
 def _curvature(jet: tuple[NDArray, NDArray]) -> NDArray:
@@ -235,7 +255,9 @@ class Section:
         """Validate the geometric parameter domain."""
         interval(self.chord, 0.0, np.inf, "Section chord (m)")
         if not isinstance(self.le, (Circle, Ellipse)) or isinstance(self.le, Round):
-            raise GeometryError("Use Circle, Ellipse or CurvatureContinuous for the LE.")
+            raise GeometryError(
+                "Use Circle, Ellipse, CurvatureContinuous or CurvatureSlopeContinuous for the LE."
+            )
         if not isinstance(self.te, (Round, Cut, Sharp)):
             raise GeometryError("Use Round, Cut or Sharp for the TE.")
         if not np.isfinite(self.stagger):
@@ -312,12 +334,27 @@ class Section:
                 # in the conformal plane. Centre the cap on the actual joins.
                 lower, upper = chart.offset(p, t, -width), chart.offset(p, t, width)
                 p, width = (upper + lower) / 2, norm(upper - lower) / 2
-            d, dd = _jet(curve, u_join, bounded=True)
             aspect = 1.0 if isinstance(edge, Circle) else edge.aspect
             g2 = isinstance(edge, (CurvatureContinuous, Round))
+            g3 = isinstance(edge, CurvatureSlopeContinuous) or (
+                isinstance(edge, Round) and edge.continuity == "g3"
+            )
+            end_jerk = None
+            if g3:
+                lo, hi = self._limits
+                span_width = max(float(np.real(hi - lo)), 1e-3)
+                step = min(2e-3, max(1e-4, 0.05 * span_width))
+                # A wider stencil limits roundoff in the curvature target,
+                # including when small changes in shape are differentiated.
+                d, dd = _jet(curve, u_join, bounded=True, step=step / 2)
+                end_jerk = -outward * _jerk(curve, u_join, direction=-outward, step=step)
+            else:
+                d, dd = _jet(curve, u_join, bounded=True)
 
             def cap(u: NDArray) -> NDArray:
-                return _cap(u, p, t, width, aspect, -outward * d, dd, side, outward, g2)
+                return _cap(
+                    u, p, t, width, aspect, -outward * d, dd, side, outward, g2, end_jerk, g3
+                )
 
             return cap
 

@@ -14,10 +14,10 @@ from .camber import (
     SlopeIntegral,
 )
 from .direct import DualCSTSection, SuctionThicknessSection
-from .edges import Circle, CurvatureContinuous, Cut, Ellipse, Round, Sharp
+from .edges import Circle, CurvatureContinuous, CurvatureSlopeContinuous, Cut, Ellipse, Round, Sharp
 from .fit import Deviation, SectionFit, fit_section
 from .section import Section, SectionGeometry, SectionProperties, StreamSurface
-from .thickness import CST, DCA, NACA65, BSpline, Thickness
+from .thickness import CST, DCA, NACA65, BSpline, SmoothPeak, Thickness
 from .thickness import DCP as DCPThickness
 
 __all__ = [
@@ -27,6 +27,7 @@ __all__ = [
     "Circle",
     "CircularArc",
     "CurvatureContinuous",
+    "CurvatureSlopeContinuous",
     "CurvatureSpline",
     "Cut",
     "DCA",
@@ -47,6 +48,7 @@ __all__ = [
     "SectionProperties",
     "Sharp",
     "SlopeIntegral",
+    "SmoothPeak",
     "StreamSurface",
     "SuctionThicknessSection",
     "Thickness",

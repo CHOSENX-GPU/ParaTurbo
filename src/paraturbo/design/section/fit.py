@@ -12,19 +12,38 @@ import yaml
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import least_squares
 
-from paraturbo.errors import GeometryError
+from paraturbo.errors import GeometryError, SettingsError
 
 from . import camber as cam
 from . import thickness as thick
+from ._direct_fit import _DIRECT as _DIRECT
+from ._direct_fit import _check_width_edge as _check_width_edge
+from ._direct_fit import _direct_family as _direct_family
+from ._direct_fit import (
+    _direct_initial,
+    _direct_seed,
+    _direct_variables,
+    _edge,
+    _project,
+    _reduced_width,
+    _with_exit,
+)
+from ._direct_fit import _DirectSection as _DirectSection
+from ._direct_fit import _dual_seed as _dual_seed
+from ._direct_fit import _graph as _graph
+from ._direct_fit import _side_samples as _side_samples
+from ._direct_fit import _suction_seed as _suction_seed
 from ._math import normal
-from .edges import CurvatureContinuous, Round, Sharp
+from .direct import DualCSTSection, SuctionThicknessSection
+from .edges import Circle, CurvatureContinuous, CurvatureSlopeContinuous, Cut, Ellipse, Round, Sharp
 from .section import Section
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
-_Status = Literal["converged", "stalled", "budget_exhausted"]
+_Status = Literal["converged", "stalled", "max_iter", "bound_limited"]
+_Section = Section | _DirectSection
 
 
 @dataclass(frozen=True)
@@ -92,7 +111,7 @@ class SectionFit:
     True
     """
 
-    section: Section
+    section: _Section
     offset: NDArray
     projected: NDArray
     distances: NDArray
@@ -143,8 +162,12 @@ class SectionFit:
 
             print(fit.summary())
         """
+        section = self.section
+        family = type(section).__name__
+        if isinstance(section, Section):
+            family = f"{type(section.camber).__name__}+{type(section.thickness).__name__}"
         return (
-            f"{type(self.section.camber).__name__}+{type(self.section.thickness).__name__} "
+            f"{family} "
             f"{self.status}, mean {1e3 * self.symmetric.mean:.4f} mm, "
             f"max {1e3 * self.symmetric.maximum:.4f} mm, cond(J) {self.cond_j:.3g}"
         )
@@ -182,8 +205,17 @@ class SectionFit:
             chord_m = fit.to_dict()["model"]["chord_m"]
         """
         model = {}
+        if isinstance(self.section, _DirectSection):
+            model["family"] = type(self.section).__name__
+            for f in fields(self.section):
+                if f.name not in ("thickness", "le", "te", "chord", "stagger"):
+                    model[f.name] = np.asarray(getattr(self.section, f.name)).tolist()
         for name in ("camber", "thickness", "le", "te"):
-            obj = getattr(self.section, name)
+            obj = getattr(self.section, name, None)
+            if obj is None or isinstance(obj, str):
+                if obj is not None:
+                    model[name] = obj
+                continue
             model[name] = {
                 "family": type(obj).__name__,
                 **{k: np.asarray(v).tolist() for k, v in asdict(obj).items()},
@@ -232,25 +264,6 @@ class SectionFit:
             fit.to_yaml("section.yaml")
         """
         Path(path).write_text(yaml.safe_dump(self.to_dict(), sort_keys=False), encoding="utf-8")
-
-
-def _project(points: NDArray, contour: NDArray) -> tuple[NDArray, NDArray, NDArray]:
-    """Compute the global closest projection onto every polyline segment."""
-    a = contour[:-1]
-    edge = np.diff(contour, axis=0)
-    ex, ey = edge.T
-    lengths = np.maximum(ex**2 + ey**2, np.finfo(float).tiny)
-    indices, fractions, closest = [], [], []
-    for batch in np.array_split(points, max(1, (len(points) + 127) // 128)):
-        dx = batch[:, :1] - a[:, 0]
-        dy = batch[:, 1:] - a[:, 1]
-        u = np.clip((dx * ex + dy * ey) / lengths, 0.0, 1.0)
-        j = np.argmin((dx - u * ex) ** 2 + (dy - u * ey) ** 2, axis=-1)
-        v = u[np.arange(len(j)), j]
-        indices.append(j)
-        fractions.append(v)
-        closest.append(a[j] + v[:, None] * edge[j])
-    return np.concatenate(indices), np.concatenate(fractions), np.concatenate(closest)
 
 
 def _frame(points: NDArray, hints: ArrayLike | None) -> tuple[NDArray, NDArray]:
@@ -330,6 +343,7 @@ def _guess(
     pin, pout = hand * max(0.025, hand * a), -hand * max(0.025, -hand * d)
     models: dict[type[cam.Camber], Callable[[], cam.Camber]] = {
         cam.MetalAngleSpline: lambda: cam.MetalAngleSpline(a, d, (b, c)),
+        cam.CurvatureSpline: lambda: cam.CurvatureSpline(a, d),
         cam.CircularArc: lambda: cam.CircularArc((a - d) / 2),
         cam.MCA: lambda: cam.MCA(a, d),
         cam.Parabola: lambda: cam.Parabola(pin, pout),
@@ -342,6 +356,9 @@ def _guess(
     widths: dict[type[thick.Thickness], Callable[[], thick.Thickness]] = {
         thick.BSpline: lambda: thick.BSpline(
             t, xt, (0.0, 0.0), min(t * 0.8, 2 * rl), min(t * 0.8, 2 * rt)
+        ),
+        thick.SmoothPeak: lambda: thick.SmoothPeak(
+            t, xt, min(t * 0.8, 2 * rl), min(t * 0.8, 2 * rt)
         ),
         thick.DCP: lambda: thick.DCP(xt, t, min(t * 0.8, 2 * rl), min(t * 0.8, 2 * rt)),
         thick.NACA65: lambda: thick.NACA65(t / 0.10),
@@ -368,11 +385,11 @@ def _guess(
 
 
 def _variables(
-    initial: Section, chord: float, fit_joins: bool
+    initial: _Section, chord: float, fit_joins: bool
 ) -> tuple[NDArray, NDArray, NDArray, tuple[str, ...], Callable]:
     """Pack parameters with bounds in radians and chord ratios."""
     vector, lower, upper, names = [], [], [], []
-    hand = 1 if getattr(initial.camber, "theta_in", 0) >= 0 else -1
+    hand = 1 if getattr(getattr(initial, "camber", None), "theta_in", 0) >= 0 else -1
 
     def variable(name: str, value: float, limits: tuple[float, float]) -> int:
         idx = len(vector)
@@ -389,7 +406,7 @@ def _variables(
         (
             getattr(initial.thickness, k)
             for k in ("T_max", "t_max")
-            if hasattr(initial.thickness, k)
+            if hasattr(getattr(initial, "thickness", None), k)
         ),
         None,
     )
@@ -398,10 +415,14 @@ def _variables(
         mapping = {}
         for f in fields(obj):
             name, value = f.name, getattr(obj, f.name)
+            if isinstance(value, str):
+                continue
             if name == "join" and not fit_joins:
                 continue
             if isinstance(value, tuple):
-                limits = (-1.49, 1.49) if group == "camber" else (-5.0, 5.0)
+                limits = (-5.0, 5.0)
+                if group == "camber" and not isinstance(obj, cam.CurvatureSpline):
+                    limits = (-1.49, 1.49)
                 if name == "weights":
                     limits = (0.0, 1.5)
                 idx = [variable(f"{group}.{name}[{i}]", v, limits) for i, v in enumerate(value)]
@@ -455,16 +476,24 @@ def _variables(
 
         return reconstruct
 
-    c = component(initial.camber, "camber")
-    t = component(initial.thickness, "thickness")
-    le = component(initial.le, "le")
-    te = component(initial.te, "te")
+    if isinstance(initial, Section):
+        updates = {"camber": component(initial.camber, "camber")}
+        updates["thickness"] = component(initial.thickness, "thickness")
+        updates["le"] = component(initial.le, "le")
+    else:
+        updates = _direct_variables(initial, variable, component)
+    updates["te"] = component(initial.te, "te")
     scale = variable("chord", initial.chord / chord, (0.5, 1.6))
     rot = variable("stagger", initial.stagger, (initial.stagger - 0.7, initial.stagger + 0.7))
     pose = [variable("offset_m", 0.0, (-0.20, 0.20)), variable("offset_rtheta", 0.0, (-0.20, 0.20))]
 
-    def decode(p: NDArray) -> tuple[Section, NDArray]:
-        return Section(c(p), t(p), le(p), te(p), p[scale], p[rot]), p[pose]
+    def decode(p: NDArray) -> tuple[_Section, NDArray]:
+        return replace(
+            initial,
+            **{name: get(p) for name, get in updates.items()},
+            chord=p[scale],
+            stagger=p[rot],
+        ), p[pose]
 
     return np.asarray(vector), np.asarray(lower), np.asarray(upper), tuple(names), decode
 
@@ -475,6 +504,11 @@ def _seeds(initial: Section, estimate: Section, local: NDArray) -> list[Section]
     if isinstance(c, cam.MetalAngleSpline) and len(c.shape) != len(initial.camber.shape):
         c = replace(c, shape=initial.camber.shape)
     seeds = [initial, replace(initial, camber=c)]
+    if isinstance(c, cam.CurvatureSpline) and len(initial.camber.shape) == 3:
+        seeds.extend(
+            replace(initial, camber=replace(c, shape=shape))
+            for shape in ((0.6, -0.4, 0.2), (-0.6, 0.4, -0.2))
+        )
     if not isinstance(c, (cam.Parabola, cam.DCP, cam.SlopeIntegral)):
         seeds.append(replace(initial, camber=c, chord=estimate.chord, stagger=estimate.stagger))
         return seeds
@@ -587,10 +621,12 @@ def _identifiable_pose(jac: NDArray, names: tuple[str, ...]) -> NDArray:
 
 def fit_section(
     points: ArrayLike,
-    camber: type[cam.Camber] = cam.MetalAngleSpline,
-    thickness: type[thick.Thickness] = thick.BSpline,
+    camber: type[cam.Camber] | _DirectSection | type[_DirectSection] | str = cam.MetalAngleSpline,
+    thickness: type[thick.Thickness] | thick.Thickness = thick.BSpline,
     *,
-    initial: Section | None = None,
+    initial: _Section | type[_DirectSection] | str | None = None,
+    le: Circle | Ellipse | type | str | None = None,
+    te: Round | Cut | Sharp | type | str | None = None,
     edge_hints: ArrayLike | None = None,
     iterations: int = 100,
     samples: int = 101,
@@ -604,10 +640,14 @@ def fit_section(
     ----------
     points : array_like
         Target (N, 2) samples in metres, preferably in contour order.
-    camber, thickness : type
-        Built-in camber and thickness classes, overridden by an initial model.
-    initial : Section, optional
-        Physical starting design (chord in m and stagger in rad).
+    camber : type, direct section or str
+        Camber class or direct section selector ("dual_cst", "suction_thickness").
+    thickness : type or Thickness
+        Initial thickness law for offset-based sections.
+    initial : Section, direct section, type or str, optional
+        Physical starting design (chord in m, stagger in rad) or direct family.
+    le, te : edge, type or str, optional
+        Override the edge topology. DualCST uses a tied CST leading edge.
     edge_hints : array_like, optional
         LE and TE coordinates (m) identifying the reference chord and orientation.
     iterations : int
@@ -616,8 +656,8 @@ def fit_section(
     samples : int
         Minimum main-side projection resolution.
     global_start : bool or "auto"
-        Score deterministic multi-start seeds. Auto selects Parabola, DCP and
-        SlopeIntegral. The original seed is always a candidate.
+        Score deterministic multi-start seeds. Auto selects Parabola, DCP,
+        SlopeIntegral and the direct families. False uses a single seed.
     tolerance : float
         Relative cost-reduction tolerance for the fully released local solve.
     fit_joins : bool
@@ -637,7 +677,10 @@ def fit_section(
         including any native-rise reference residual. On release of the edge
         joins, near-null pose coordinates are held at their preceding estimate.
         Diagnostics name these coordinates and give the condition of the
-        remaining geometric Jacobian alone.
+        remaining geometric Jacobian alone. Active box constraints from the
+        final release are listed in diagnostics["active_bounds"]. A fit with
+        appreciable error and outward descent at a shape bound terminates as
+        "bound_limited".
 
     Examples
     --------
@@ -685,6 +728,29 @@ def fit_section(
         global_start = bool(global_start)
     elif not isinstance(global_start, str) or global_start != "auto":
         raise GeometryError("Choose True, False or 'auto' for global_start.")
+    camber_route = _direct_family(camber)
+    if initial is None and isinstance(camber, _DirectSection):
+        initial = camber
+    initial_route = _direct_family(initial)
+    if initial is not None and camber is not cam.MetalAngleSpline and (
+        initial_route is not camber_route
+    ):
+        raise SettingsError("Choose a consistent section family for camber and initial.")
+    direct = camber_route if initial is None else initial_route
+    width_type = type(thickness) if isinstance(thickness, thick.Thickness) else thickness
+    if thickness is not thick.BSpline:
+        if direct is DualCSTSection:
+            raise SettingsError("DualCST uses tied CST weights; omit the thickness selector.")
+        if isinstance(initial, SuctionThicknessSection) and width_type is not type(
+            initial.thickness
+        ):
+            raise SettingsError("Choose the same thickness family as the initial section.")
+    if direct is not DualCSTSection:
+        width = getattr(initial if initial is not None else camber, "thickness", None)
+        if isinstance(width, thick.Thickness):
+            width_type = type(width)
+        default_tail = getattr(initial if initial is not None else camber, "te", Round())
+        _check_width_edge(width_type, _edge(te, default_tail, (Round, Cut, Sharp)))
     origin, axis = _frame(target, hints)
     chord = float(np.linalg.norm(axis))
     if not np.isfinite(chord) or chord <= 0:
@@ -693,28 +759,62 @@ def fit_section(
     normalized = (target - origin) / chord
     direction = axis / chord
     local = np.column_stack((normalized @ direction, normalized @ normal(direction)))
-    if initial is None:
-        initial = _guess(local, camber, thickness, chord, stagger)
-    if not isinstance(initial, Section):
-        raise GeometryError("Supply a Section as the initial model.")
+    if direct is not None:
+        initial = _direct_initial(
+            direct, initial, le, te, thickness, width_type, local, chord, stagger, _guess
+        )
+    elif initial is None:
+        initial = _guess(local, camber, width_type, chord, stagger)
+        if isinstance(thickness, thick.Thickness):
+            initial = replace(initial, thickness=thickness)
+    if isinstance(initial, Section) and (le is not None or te is not None):
+        nose = _edge(
+            le, initial.le, (Circle, Ellipse, CurvatureContinuous, CurvatureSlopeContinuous)
+        )
+        tail = _edge(te, initial.te, (Round, Cut, Sharp))
+        initial = replace(
+            initial, le=nose, te=tail, thickness=_with_exit(initial.thickness, tail, 0.01)
+        )
+    if not isinstance(initial, _Section):
+        raise GeometryError("Supply a Section or a supported direct section as the initial model.")
     seeds = [initial]
-    if global_start is True or (
+    if direct is not None and global_start is not False:
+        try:
+            seeds.append(_direct_seed(initial, direct, local, chord, stagger))
+        except GeometryError:
+            pass  # The original seed is still available if the graph estimate is inadmissible.
+    elif global_start is True or (
         global_start == "auto"
         and isinstance(initial.camber, (cam.Parabola, cam.DCP, cam.SlopeIntegral))
     ):
         estimate = _guess(local, type(initial.camber), type(initial.thickness), chord, stagger)
         seeds = _seeds(initial, estimate, local)
 
-    def score(model: Section) -> float:
+    def score(model: _Section) -> float:
         p, _, _, _, unpack = _variables(model, chord, fit_joins)
-        design, shift = unpack(p)
-        poly = design._contour(65, 17) + shift
+        try:
+            design, shift = unpack(p)
+            poly = design._contour(65, 17) + shift
+        except GeometryError:
+            if direct is None:
+                raise
+            return float("inf")
         return float(np.mean(np.sum((_project(normalized, poly)[2] - normalized) ** 2, axis=1)))
 
     scores = []
     if len(seeds) > 1:
         seeds = list(dict.fromkeys(seeds))
         scores = [score(seed) for seed in seeds]
+        if direct is SuctionThicknessSection and not np.isfinite(scores).any():
+            # Preserve the estimated suction graph while reducing its
+            # normal offset into the feasible curvature envelope.
+            seed = seeds[-1]
+            for factor in (0.75, 0.5, 0.25, 0.125):
+                thinner = replace(seed, thickness=_reduced_width(seed.thickness, factor))
+                seeds.append(thinner)
+                scores.append(score(thinner))
+                if np.isfinite(scores[-1]):
+                    break
         initial = seeds[np.argmin(scores)]
     x, lower, upper, names, decode = _variables(initial, chord, fit_joins)
     template, translation = decode(x)
@@ -724,9 +824,9 @@ def fit_section(
     # chord alignment. A soft prior on native rise regularizes that direction.
     gauge = (
         1.0
-        if isinstance(initial.camber, (cam.MetalAngleSpline, cam.MCA))
+        if isinstance(getattr(initial, "camber", None), (cam.MetalAngleSpline, cam.MCA))
         else 0.02
-        if isinstance(initial.camber, (cam.SlopeIntegral, cam.DCP))
+        if isinstance(getattr(initial, "camber", None), (cam.SlopeIntegral, cam.DCP))
         else 0.0
     )
     rise = initial.camber.points(1.0)[1] if gauge else 0.0
@@ -741,16 +841,24 @@ def fit_section(
         "thickness.weights[0]",
     }
     ids = np.arange(len(x))
+    pose = {"chord", "stagger", "offset_m", "offset_rtheta"}
     stages = [
         ids[[name in bulk or "." not in name for name in names]],
         ids[[not name.startswith(("le.", "te.")) for name in names]],
         ids,
     ]
+    if direct is not None:
+        stages[0] = stages[1]
+        stages[1] = ids[[name not in pose for name in names]]
+    wedges = [i for i, name in enumerate(names) if name.endswith("_wedge")]
+    wedge_reference = x[wedges].copy()
     stage_records = []
     n_geometry = 2 * len(normalized) + 4
     remaining = iterations
-    status: _Status = "budget_exhausted"
+    status: _Status = "max_iter"
     unrestricted_condition = None
+    active_bounds = []
+    constrained = False
 
     def solve_stage(stage: int, selected: NDArray, base: NDArray, budget: int):
         nonlocal unrestricted_condition
@@ -758,13 +866,27 @@ def fit_section(
         cap = max(17, resolution // 4)
         active = None
         extrema = reverse_active = None
+        accepted = None
+        accepted_residual = None
 
         def orthogonal(q: NDArray) -> NDArray:
             nonlocal active, extrema, reverse_active
             p = base.astype(q.dtype)
             p[selected] = q
-            design, offset = decode(p)
-            poly = design._contour(resolution, cap) + offset
+            try:
+                design, offset = decode(p)
+                poly = design._contour(resolution, cap) + offset
+            except GeometryError:
+                if accepted is None or np.iscomplexobj(q):
+                    raise
+                # An inadmissible real trial gets a continuous distance penalty
+                # along the step from the last feasible iterate. Its cost must
+                # be higher than that iterate so TRF shrinks the trust region.
+                delta = np.linalg.norm(q - accepted)
+                penalty = (np.linalg.norm(accepted_residual) + delta) / np.sqrt(
+                    len(accepted_residual)
+                )
+                return np.full_like(accepted_residual, penalty)
             if not np.iscomplexobj(q):
                 active, _, _ = _project(normalized, poly)
                 station = poly @ direction
@@ -778,9 +900,19 @@ def fit_section(
             ]
             if gauge:
                 res = np.r_[res, gauge * (design.camber.points(1.0)[1] - rise)]
+            if wedges:
+                # Geometry identifies only the combined suction ray angle.
+                res = np.r_[res, p[wedges] - wedge_reference]
             return res
 
-        if fit_joins and stage == 2:
+        def guarded_jacobian(q: NDArray) -> NDArray:
+            nonlocal accepted, accepted_residual
+            accepted_residual = orthogonal(q)
+            accepted = q.copy()
+            increments = 1j * 1e-20 * np.eye(len(q))
+            return np.column_stack([orthogonal(q + h).imag / 1e-20 for h in increments])
+
+        if fit_joins and stage == 2 and direct is None:
             # Moving the native chord ends and moving the cap joins can trace
             # the same observable curve. Check before jointly releasing them.
             q = base[selected]
@@ -794,7 +926,7 @@ def fit_section(
             orthogonal,
             base[selected],
             bounds=(lower[selected], upper[selected]),
-            jac="cs",
+            jac="cs" if direct is None else guarded_jacobian,
             x_scale="jac",
             method="trf",
             max_nfev=budget,
@@ -825,11 +957,24 @@ def fit_section(
                 "message": result.message,
             }
         )
-        if stage == 2:
-            if result.status in (1, 2, 4):
-                status = "converged"
-            elif result.status != 0:
-                status = "stalled"
+        lb, ub = lower[active_ids], upper[active_ids]
+        finite_lo, finite_hi = np.isfinite(lb), np.isfinite(ub)
+        finite_span = finite_lo & finite_hi
+        proximity = np.full_like(lb, 1e-6)
+        proximity[finite_span] *= np.maximum(ub[finite_span] - lb[finite_span], 1.0)
+        lo_hit = (result.active_mask < 0) | (finite_lo & (result.x - lb <= proximity))
+        hi_hit = (result.active_mask > 0) | (finite_hi & (ub - result.x <= proximity))
+        active_bounds = [names[i] for i in active_ids[lo_hit | hi_hit]]
+        if stage == 2 and result.status in (1, 2, 4):
+            status = "converged"
+            shape = np.array([names[i] not in pose and i not in wedges for i in active_ids])
+            j = result.jac[:n_geometry]
+            gradient = result.fun[:n_geometry] @ j
+            threshold = 10 * tolerance * np.sqrt(n_geometry) * np.linalg.norm(j, axis=0)
+            outward = (lo_hit & (gradient > threshold)) | (hi_hit & (-gradient > threshold))
+            constrained = np.any(shape & outward)
+        elif stage == 2 and result.status != 0:
+            status = "stalled"
 
     unit_section, unit_offset = decode(x)
     section = replace(unit_section, chord=chord * unit_section.chord)
@@ -857,6 +1002,8 @@ def fit_section(
         max(forward.maximum, reverse.maximum),
         float(section.chord),
     )
+    if constrained and symmetric.rms > max(10 * tolerance, 1e-4) * section.chord:
+        status = "bound_limited"
     stations = (np.vstack((full_target, reverse_samples)) - origin) @ direction / chord
     distances = np.r_[distance, reverse_dist]
 
@@ -870,9 +1017,10 @@ def fit_section(
     diagnostics = {
         "stages": stage_records,
         "n_starts": len(seeds),
-        "seed_costs": scores,
+        "seed_costs": [cost if np.isfinite(cost) else None for cost in scores],
         "condition_stage": len(stage_records),
         "nfev": iterations - remaining,
+        "active_bounds": active_bounds,
         "cond_j_geometry": _scaled_condition(result.jac[:n_geometry]),
         "cond_j_geometry_before_release": unrestricted_condition,
         "native_rise_weight": gauge,

@@ -23,13 +23,22 @@ from paraturbo.geometry.model import Machine, _freeze
 from paraturbo.geometry.stream import StreamSurface
 from paraturbo.results import ResultMixin, _plain, result_record
 
-from .blade import ParametricBlade, SectionLaws, Stacking, _passage, _pivot
+from .blade import (
+    DualCSTBlade,
+    ParametricBlade,
+    SectionLaws,
+    Stacking,
+    SuctionThicknessBlade,
+    _passage,
+    _pivot,
+)
 from .channel import Channel
 from .families import _CAMBERS, _WIDTHS, _resolve
 from .section import SectionFit, edges, fit_section
 from .section import camber as cambers
 from .section import thickness as widths
-from .section.fit import _guess, _project
+from .section.direct import DualCSTSection, SuctionThicknessSection
+from .section.fit import _direct_family, _guess, _project
 from .spanlaw import SpanLaw
 
 if TYPE_CHECKING:
@@ -87,7 +96,7 @@ class FitResult(ResultMixin):
     ('span_laws_to_3d_machine', 2)
     """
 
-    blade: ParametricBlade
+    blade: ParametricBlade | DualCSTBlade | SuctionThicknessBlade
     machine: Machine
     channel: Channel
     row: int
@@ -110,8 +119,9 @@ class FitResult(ResultMixin):
 
     def summary(self) -> str:
         """Report bidirectional distances, solver termination and core field errors."""
+        family = "" if isinstance(self.blade, ParametricBlade) else f" ({self.camber_family})"
         lines = [
-            f"{self.baseline_name} row {self.row}: {self.stages[-1].rms_mm:.4f} mm RMS, "
+            f"{self.baseline_name} row {self.row}{family}: {self.stages[-1].rms_mm:.4f} mm RMS, "
             f"{int(self.deviation['converged'])}/{len(self.spans)} sections converged"
         ]
         for s in self.stages:
@@ -411,9 +421,11 @@ def _initial_section(points, hints, families):
         for name in ("t_out", "t_edge"):
             if hasattr(width, name):
                 width = replace(width, **{name: 0.0})
-    nose = le(aspect=guess.le.aspect) if issubclass(le, edges.Ellipse) else le()
-    tail = te(aspect=guess.te.aspect) if te is edges.Round else te()
-    return replace(guess, camber=camber, thickness=width, le=nose, te=tail)
+    if isinstance(le, type):
+        le = le(aspect=guess.le.aspect) if issubclass(le, edges.Ellipse) else le()
+    if isinstance(te, type):
+        te = te(aspect=guess.te.aspect) if te is edges.Round else te()
+    return replace(guess, camber=camber, thickness=width, le=le, te=te)
 
 
 def _transfer(points, source, target):
@@ -529,6 +541,42 @@ def _section_fit(sides, families, policy, options, stream, origin, ref, label, p
     return fitted, stream.point(*np.moveaxis(origin + np.array(restored)[::label] / ref, -1, 0))
 
 
+def _direct_section_fit(sides, families, policy, options, stream, origin, ref, label):
+    initial, thickness, le, te = families
+    hints = sides[:, [0, -1]].mean(axis=0)
+    settings = dict(
+        initial=initial,
+        thickness=thickness,
+        le=le,
+        te=te,
+        edge_hints=hints,
+        global_start={"always": True, "never": False, "auto": "auto"}[policy],
+        **options,
+    )
+    points = np.vstack((sides[0], sides[1, ::-1]))
+    fitted = fit_section(points, **settings)
+    if isinstance(fitted.section, SuctionThicknessSection):
+        # Undo the difference between physical normal offsets and flat
+        # chart offsets using the first fit as the correspondence surface.
+        section = fitted.section
+        q0 = origin + fitted.offset / ref
+        flat = section.sample_surface(97) + fitted.offset
+        curved = (section._chart_sides(stream, q0, ref, 97, 25) - origin) * ref
+        if np.max(abs(curved - flat)) > 1e-5 * section.chord:
+            sides_flat = [
+                _transfer(p, c, f) for p, c, f in zip(sides[::label], curved, flat, strict=True)
+            ]
+            fitted = fit_section(
+                np.vstack((sides_flat[0], sides_flat[1][::-1])),
+                **{
+                    **settings,
+                    "initial": section,
+                    "edge_hints": np.mean([p[[0, -1]] for p in sides_flat], axis=0),
+                },
+            )
+    return fitted, stream.point(*np.moveaxis(origin + sides / ref, -1, 0))
+
+
 @dataclass(frozen=True)
 class _Diagnostics(Mapping):
     """Read-only diagnostics retaining SectionFit.to_dict's deepcopy contract."""
@@ -551,17 +599,32 @@ class _Diagnostics(Mapping):
 def _parameter_values(section):
     data = {}
     for family in ("camber", "thickness", "le", "te"):
-        obj = getattr(section, family)
+        obj = getattr(section, family, None)
+        if obj is None or isinstance(obj, str):
+            continue
         for f in fields(obj):
             v = getattr(obj, f.name)
+            if isinstance(v, str):
+                continue
             if isinstance(v, tuple):
                 data.update({f"{family}.{f.name}[{i}]": x for i, x in enumerate(v)})
             else:
                 data[f"{family}.{f.name}"] = v
+    if isinstance(section, DualCSTSection):
+        data["nose_weight"] = section.nose_weight
+        for key in ("pressure_weights", "suction_weights"):
+            data.update({f"{key}[{i}]": v for i, v in enumerate(getattr(section, key))})
+        if isinstance(section.te, edges.Cut):
+            data["te_thickness"] = section._exit
+    elif isinstance(section, SuctionThicknessSection):
+        for key in ("inlet_angle", "outlet_angle", "inlet_wedge", "outlet_wedge"):
+            data[key] = getattr(section, key)
+        for idx, value in np.ndenumerate(section.control):
+            data["control" + "".join(f"[{i}]" for i in idx)] = value
     return data
 
 
-def _project_laws(spans, count, records):
+def _project_laws(spans, count, records, *, direct=False):
     interval = (float(spans[0]), float(spans[-1])) if len(spans) > 1 else (0.0, 1.0)
     basis = np.column_stack([SpanLaw(v, interval=interval)(spans) for v in np.eye(count)])
     laws = {}
@@ -595,6 +658,13 @@ def _project_laws(spans, count, records):
             hi = np.array(laws[peak].values) * (1 - 1e-10)
         if np.all(v == v[0]):
             controls = np.full(count, v[0])
+        elif direct:
+            bounded_hi = np.minimum(hi, v.max())
+            # A coupled peak limit may be tighter than a measured edge
+            # range after projection. Retain the physical lower bound then.
+            if np.all(bounded_hi > v.min()):
+                lo = max(lo, v.min())
+            hi = bounded_hi
         if np.any((controls < lo) | (controls > hi)):
             controls = lsq_linear(basis, v, bounds=(lo, hi), tol=1e-14).x
         laws[key] = SpanLaw(controls, interval=interval)
@@ -610,17 +680,14 @@ def _fit_span(stream, xyz, blade, axial, families, global_start, options, previo
     ref = stream.radius(center[0])
     origin = chart[:, 0].mean(axis=0)
     sides = (chart - origin) * ref
-    sf, target_xyz = _section_fit(
-        sides,
-        families,
-        global_start,
-        options,
-        stream,
-        origin,
-        ref,
-        blade.label_side,
-        previous,
-    )
+    if isinstance(blade, ParametricBlade):
+        sf, target_xyz = _section_fit(
+            sides, families, global_start, options, stream, origin, ref, blade.label_side, previous
+        )
+    else:
+        sf, target_xyz = _direct_section_fit(
+            sides, families, global_start, options, stream, origin, ref, blade.label_side
+        )
     section = sf.section
     start = origin + sf.offset / ref
     # The native planar chord scales with pivot radius. Iterate the radius
@@ -699,10 +766,12 @@ def fit(
     machine: Machine,
     row: int = 0,
     *,
-    camber: str | type = "metal_angle_spline",
+    camber: str | type | DualCSTSection | SuctionThicknessSection = "metal_angle_spline",
     thickness: str | type = "bspline",
-    le: str | type | None = "ellipse",
-    te: str | type | None = "auto",
+    le: str | type | edges.Circle | edges.Ellipse | None = None,
+    te: str | type | edges.Round | None = "auto",
+    family: Literal["parametric", "dual_cst", "suction_thickness"] | None = None,
+    initial: DualCSTSection | SuctionThicknessSection | str | type | None = None,
     spans: Sequence[float] | None = None,
     span_controls: int = 6,
     stacking: Stacking = "centroid",
@@ -717,7 +786,13 @@ def fit(
         Baseline with source polylines and a zero-based row index.
     camber, thickness, le, te : str or type
         Section families. The trailing edge defaults to "auto", which follows
-        the source topology.
+        the source topology. Camber also accepts a direct section template.
+        The leading edge accepts a nose instance and the trailing edge
+        accepts a Round instance to set the closure parameters.
+    family : {"parametric", "dual_cst", "suction_thickness"}, optional
+        Blade formulation. Inferred from a direct camber or initial selector.
+    initial : direct section, str or type, optional
+        Direct section family or starting template for the per-span solves.
     spans : sequence of float, optional
         Ordered physical span fractions, by default thirteen stations from root to tip.
         Laws hold their values outside the measured interval.
@@ -756,15 +831,67 @@ def fit(
         raise SettingsError("Use iterations, samples, tolerance or fit_joins for the planar fit.")
     options = {"iterations": 35, "samples": 65, **fit_kwargs}
     base = machine.rows[row]
-    c, t = _family(camber, (*_CAMBERS, cambers.CurvatureSpline)), _family(thickness, _WIDTHS)
-    nose = _family(
-        "ellipse" if le is None or (isinstance(le, str) and le == "auto") else le,
-        (edges.Circle, edges.Ellipse, edges.CurvatureContinuous),
+    if initial is None and isinstance(camber, (DualCSTSection, SuctionThicknessSection)):
+        initial = camber
+    route = _direct_family(initial if initial is not None else camber)
+    if family is not None:
+        if family not in ("parametric", "dual_cst", "suction_thickness"):
+            raise SettingsError("Choose family='parametric', 'dual_cst' or 'suction_thickness'.")
+        explicit = _direct_family(family)
+        if route is not None and route is not explicit:
+            raise SettingsError("Use consistent direct section selectors for family and initial.")
+        route = explicit
+    if initial is not None and _direct_family(initial) is not route:
+        raise SettingsError("Use a direct section class, instance or name for initial.")
+    if initial is not None and route is None:
+        raise SettingsError("Use initial only with a direct section family.")
+    model = {
+        None: ParametricBlade,
+        DualCSTSection: DualCSTBlade,
+        SuctionThicknessSection: SuctionThicknessBlade,
+    }[route]
+    nose = None
+    if route is not DualCSTSection:
+        leading = (
+            edges.Circle,
+            edges.Ellipse,
+            edges.CurvatureContinuous,
+            edges.CurvatureSlopeContinuous,
+        )
+        nose = (
+            le
+            if type(le) in leading
+            else _family(
+                "ellipse" if le is None or (isinstance(le, str) and le == "auto") else le,
+                leading,
+            )
+        )
+    tail = (
+        te
+        if isinstance(te, edges.Round)
+        else _family(
+            base.te_type if te is None or (isinstance(te, str) and te == "auto") else te,
+            (edges.Round, edges.Cut, edges.Sharp),
+        )
     )
-    tail = _family(
-        base.te_type if te is None or (isinstance(te, str) and te == "auto") else te,
-        (edges.Round, edges.Cut, edges.Sharp),
-    )
+    if route is None:
+        c, t = _family(camber, _CAMBERS), _family(thickness, _WIDTHS)
+        families = (c, t, nose, tail)
+        names = c.__name__, t.__name__
+    else:
+        name = route.__name__.removesuffix("Section")
+        names = name, name
+        # A supplied starting model retains its edge parameters when they
+        # match the requested topology. TE auto still follows the source row.
+        seed = initial if isinstance(initial, (DualCSTSection, SuctionThicknessSection)) else route
+        if route is DualCSTSection and le not in (None, "auto", "cst"):
+            raise SettingsError("DualCST uses le='cst' for its tied nose.")
+        if isinstance(seed, SuctionThicknessSection) and le in (None, "auto"):
+            nose = seed.le
+        if isinstance(seed, (DualCSTSection, SuctionThicknessSection)) and type(seed.te) is tail:
+            tail = seed.te
+        t = widths.BSpline if route is DualCSTSection else _family(thickness, _WIDTHS)
+        families = (seed, t, nose, tail)
     try:
         if np.iscomplexobj(spans):
             raise SettingsError("Supply real span fractions in [0, 1].")
@@ -804,7 +931,7 @@ def fit(
     u = (1 - np.cos(np.linspace(0, np.pi, 81))) / 2
     targets = _sample(base, eta, u)
     fits, records, chart_targets, fit_xyz = [], [], [], []
-    blade = ParametricBlade(
+    blade = model(
         stacking=stacking,
         blade_count=base.blade_count,
         row_id=base.row_id,
@@ -821,7 +948,7 @@ def fit(
             xyz,
             blade,
             axial,
-            (c, t, nose, tail),
+            families,
             global_start,
             options,
             fits[-1] if fits else None,
@@ -830,14 +957,17 @@ def fit(
         records.append(values)
         chart_targets.append(target_xyz)
         fit_xyz.append(model_xyz)
-    laws = _project_laws(eta, min(len(eta), span_controls), records)
+    laws = _project_laws(eta, min(len(eta), span_controls), records, direct=route is not None)
     pose = {key: laws.pop(key) for key in ("chord", "stagger", "sweep", "lean")}
     section = fits[0].section
-    blade = replace(
-        blade,
-        **pose,
-        sections=SectionLaws(section.camber, section.thickness, section.le, section.te, laws),
-    )
+    if isinstance(section, (DualCSTSection, SuctionThicknessSection)):
+        blade = replace(blade, **pose, sections=section, parameters=laws)
+    else:
+        blade = replace(
+            blade,
+            **pose,
+            sections=SectionLaws(section.camber, section.thickness, section.le, section.te, laws),
+        )
     loft = blade.sample_surface(channel, row=row, span=eta).swapaxes(0, 1)
     built = blade.build(channel, row=row).rows[0]
     built = replace(
@@ -852,7 +982,7 @@ def fit(
         base, built, source, eta, targets, chart_targets, fit_xyz, loft
     )
     deviation["n_sections"] = len(fits)
-    for status in ("converged", "stalled", "budget_exhausted"):
+    for status in ("converged", "bound_limited", "stalled", "max_iter"):
         deviation[status] = sum(f.status == status for f in fits)
     return FitResult(
         blade,
@@ -860,8 +990,7 @@ def fit(
         channel,
         row,
         machine.name,
-        c.__name__,
-        t.__name__,
+        *names,
         _freeze(eta),
         tuple(fits),
         stages,

@@ -17,8 +17,17 @@ from paraturbo.errors import GeometryError
 from paraturbo.geometry.stream import StreamSurface
 
 from ._math import Scalar, angle, cross, directions, interval, norm, normal
-from .edges import Circle, CurvatureContinuous, Cut, Ellipse, Round, Sharp, _cap
-from .section import SectionGeometry, _cosine, _jet
+from .edges import (
+    Circle,
+    CurvatureContinuous,
+    CurvatureSlopeContinuous,
+    Cut,
+    Ellipse,
+    Round,
+    Sharp,
+    _cap,
+)
+from .section import SectionGeometry, _cosine, _jerk, _jet
 from .thickness import BSpline, Thickness
 
 
@@ -207,9 +216,12 @@ class DualCSTSection:
         if isinstance(self.te, Round):
             j = 1 - self.te.join
             t = np.where(x.real > np.real(j), (x - j) / self.te.join, 0.0)
-            blend = t**3 * (10 + t * (-15 + 6 * t))
+            if self.te.continuity == "g3":
+                blend = t**4 * (35 + t * (-84 + t * (70 - 20 * t)))
+            else:
+                blend = t**3 * (10 + t * (-15 + 6 * t))
             # Elliptical half width vanishes as sqrt(1-x) at the shared TE;
-            # a quintic blend preserves two derivatives at the original join.
+            # the blend preserves the requested derivatives at the original join.
             # Factor 1-t to maintain precision near the nose of the ellipse.
             rem = np.where(x.real > np.real(j), (1 - x) / self.te.join, 1.0)
             ellipse = np.sqrt(rem * (1 + t)) / self.te.aspect
@@ -277,6 +289,9 @@ class DualCSTSection:
         """
         return _geometry(self.sample_surface(n, edge_points=edge_points), self.te)
 
+    def _contour(self, n: int = 129, edge_points: int = 25) -> NDArray:
+        return self.build(n, edge_points=edge_points).contour
+
 
 @dataclass(frozen=True)
 class SuctionThicknessSection:
@@ -305,7 +320,9 @@ class SuctionThicknessSection:
     inlet_angle: Scalar = 0.3
     outlet_angle: Scalar = -0.2
     thickness: Thickness = field(default_factory=BSpline)
-    le: Circle | Ellipse | CurvatureContinuous = field(default_factory=CurvatureContinuous)
+    le: Circle | Ellipse | CurvatureContinuous | CurvatureSlopeContinuous = field(
+        default_factory=CurvatureContinuous
+    )
     te: Round | Cut | Sharp = field(default_factory=Round)
     chord: Scalar = 1.0
     stagger: Scalar = 0.0
@@ -318,7 +335,9 @@ class SuctionThicknessSection:
         if not np.isfinite(self.stagger) or not isinstance(self.thickness, Thickness):
             raise GeometryError("Supply finite stagger in radians and a section Thickness law.")
         if not isinstance(self.le, (Circle, Ellipse)) or isinstance(self.le, Round):
-            raise GeometryError("Use Circle, Ellipse or CurvatureContinuous at the leading edge.")
+            raise GeometryError(
+                "Use Circle, Ellipse, CurvatureContinuous or CurvatureSlopeContinuous for the LE."
+            )
         if not isinstance(self.te, (Round, Cut, Sharp)):
             raise GeometryError("Use Round, Cut or Sharp at the trailing edge.")
         for a in (self.inlet_angle + self.inlet_wedge, self.outlet_angle - self.outlet_wedge):
@@ -424,7 +443,13 @@ class SuctionThicknessSection:
                 # Set the local azimuth to zero. The normal-offset operator
                 # is invariant under any common angular translation.
                 pq, dt = stream.normal_offset(q, 0.0, angle(unit), -width)
-                delta = np.stack((pq - q, dt), axis=-1)
+                # Recover small meridional displacements from angular travel
+                # wherever the tangent permits it. Subtracting two absolute
+                # chart stations adds noise to the pressure-side cap jets.
+                vx, vy = np.moveaxis(unit, -1, 0)
+                regular = abs(vx.real) > 0.5
+                dq = np.where(regular, -vy * dt / np.where(regular, vx, 1.0), pq - q)
+                delta = np.stack((dq, dt), axis=-1)
             if guard:
                 k = cross(d, scale * self._evaluate(u, 2)) / norm(d) ** 3
                 if stream is None:
@@ -473,9 +498,32 @@ class SuctionThicknessSection:
             tangent = self._evaluate(np.asarray(float(end != 0)), 1)
             tangent = tangent / norm(tangent)
             aspect = 1.0 if isinstance(edge, Circle) else edge.aspect
+            u = np.asarray(float(end != 0))
+            extent = 8
+            g3 = isinstance(edge, CurvatureSlopeContinuous) or (
+                isinstance(edge, Round) and edge.continuity == "g3"
+            )
             curves = []
             for i, side in enumerate((-1, 1)):
-                d, dd = _jet(lambda u, i=i: body(u)[i], np.asarray(float(end != 0)), bounded=True)
+                if stream is None:
+                    d, dd = _jet(lambda v, i=i: body(v)[i], u, bounded=True)
+                elif i == 1:
+                    d, dd = scale * self._evaluate(u, 1), scale * self._evaluate(u, 2)
+                else:
+                    # The stream interpolation introduces roundoff of order
+                    # machine epsilon in chart coordinates. Use a wider
+                    # fourth-order stencil at the two physical joins.
+                    d, dd = _jet(lambda v: body(u + extent * (v - u))[0], u, bounded=True)
+                    d, dd = d / extent, dd / extent**2
+                end_jerk = None
+                if g3:
+                    if stream is not None and i == 1:
+                        ddd = scale * self._evaluate(u, 3)
+                    else:
+                        # Widen the pressure-side stencil for the stream offset.
+                        step = 2e-3 if stream is None else extent * 2e-3
+                        ddd = _jerk(lambda v, i=i: body(v)[i], u, direction=-sign, step=step)
+                    end_jerk = -sign * ddd
                 args = (
                     edge_stations,
                     join.mean(axis=0),
@@ -487,7 +535,7 @@ class SuctionThicknessSection:
                     side,
                     sign,
                 )
-                matched = _cap(*args, True)
+                matched = _cap(*args, True, end_jerk=end_jerk, g3=g3)
                 if not isinstance(edge, (CurvatureContinuous, Round)):
                     # Keep the specified true circle/ellipse at the nose.
                     # Blend its final quadrant into the prescribed side jet.
@@ -523,3 +571,6 @@ class SuctionThicknessSection:
         (29, 2)
         """
         return _geometry(self.sample_surface(n, edge_points=edge_points), self.te)
+
+    def _contour(self, n: int = 129, edge_points: int = 25) -> NDArray:
+        return self.build(n, edge_points=edge_points).contour

@@ -24,6 +24,7 @@ from paraturbo.geometry.stream import _readonly
 from paraturbo.results import ResultMixin, result_record
 
 from .blade import DualCSTBlade
+from .bumps import _normal
 from .checks import CheckLimits
 from .section.thickness import _REQUIRE_SMOOTH_DCP_PEAK
 from .vector import DesignVector, _blade_control, _numeric, _vector
@@ -39,6 +40,8 @@ __all__ = [
     "jacobian",
     "sobolev_metric",
     "sobolev_smooth_surface",
+    "surface_jvp",
+    "surface_vjp",
 ]
 
 
@@ -135,14 +138,58 @@ class JacobianResult(ResultMixin):
         """Apply the Jacobian to a normalized parameter direction; return flat output."""
         return self[output] @ _vector(v, len(self.names), "parameter direction", complex_ok=False)
 
+    def normal_projection(self, direction: ArrayLike | None = None) -> NDArray:
+        """Project XYZ sensitivities (m) onto outward blade-surface unit normals.
+
+        Return (side, span, chord, parameter) for the full matrix, or
+        (side, span, chord) for one normalized parameter direction. Both use
+        pressure followed by suction. Tangents use physical arc length along
+        each sampled span and chord line. Positive values point into the fluid.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=1)
+        >>> jacobian(dv, outputs="surface", n_span=3, n_chord=5).normal_projection().shape
+        (2, 3, 5, 1)
+        """
+        if self.surface_xyz is None or "surface" not in self.matrices:
+            raise SettingsError("Request surface derivatives before projecting onto normals.")
+        xyz = self.surface_xyz
+        if min(xyz.shape[1:3]) < 2:
+            raise SettingsError("Sample at least two span and chord stations to compute normals.")
+        separation = xyz[1] - xyz[0]
+        ds, du = (_arc_tangent(xyz, axis) for axis in (1, 2))
+        normals = np.stack([_normal(ds[0], du[0], -separation),
+                            _normal(ds[1], du[1], separation)])
+        if direction is not None:
+            return np.sum(self.jvp(direction).reshape(xyz.shape) * normals, axis=-1)
+        columns = self.surface.reshape(*xyz.shape, len(self.names))
+        return np.einsum("...cp,...c->...p", columns, normals)
+
     def _covector(self, g: ArrayLike, output: str) -> NDArray:
         matrix = self[output]
         shape = self.surface_xyz.shape if output == "surface" else None
         return _flat(g, len(matrix), shape)
 
     def vjp(self, g: ArrayLike, *, output: str = "surface") -> NDArray:
-        """Pull back a flat output covector or a surface-shaped nodal covector."""
-        return self[output].T @ self._covector(g, output)
+        """Pull back an output covector, or a batch of flat or shaped surface loads.
+
+        Surface loads pair with Cartesian displacement in metres.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=1)
+        >>> j = jacobian(dv, outputs="surface", n_span=3, n_chord=5)
+        >>> j.vjp(np.ones((2, j.surface_xyz.size))).shape
+        (2, 1)
+        """
+        matrix = self[output]
+        if output != "surface":
+            return matrix.T @ self._covector(g, output)
+        loads, single = _covector_batch(g, self.surface_xyz.shape, "surface covector")
+        return _contract_surface(loads, matrix.T, matrix.shape[1], single)
 
     def check_adjoint(
         self, g: ArrayLike, v: ArrayLike, *, output: str = "surface"
@@ -151,10 +198,32 @@ class JacobianResult(ResultMixin):
         return check_adjoint_consistency(self[output], self._covector(g, output), v)
 
     def sobolev_metric(
-        self, *, eps1: float = 1.0, eps2: float = 1e-4, eps3: float = 1e-8, tie_edges: bool = True
+        self,
+        *,
+        eps1: float = 1.0,
+        eps2: float | None = None,
+        eps3: float = 1e-8,
+        tie_edges: bool = True,
+        length_scale: float | None = None,
+        length_ratio: float | None = None,
     ) -> SobolevMetric:
-        """Build the surface FE metric on the sampled geometry."""
-        return sobolev_metric(self, eps1=eps1, eps2=eps2, eps3=eps3, tie_edges=tie_edges)
+        """Build the surface FE metric on the sampled geometry.
+
+        See `sobolev_metric` for the weights and the physical (m) or
+        dimensionless smoothing lengths.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=1)
+        >>> j = jacobian(dv, outputs="surface", n_span=3, n_chord=5)
+        >>> j.sobolev_metric(length_scale=0.01).length_scale_m
+        0.01
+        """
+        return sobolev_metric(
+            self, eps1=eps1, eps2=eps2, eps3=eps3, tie_edges=tie_edges,
+            length_scale=length_scale, length_ratio=length_ratio,
+        )
 
     def summary(self) -> str:
         """Describe the variables and requested outputs."""
@@ -205,7 +274,7 @@ class JacobianResult(ResultMixin):
 
 
 def _partial_weights(dv: DesignVector, p: NDArray, sampling: dict) -> dict[int, NDArray]:
-    """Recover physical weight columns of mixed DualCST vectors and their subspaces."""
+    """Recover available analytic columns in canonical physical coordinates."""
     s = dv._state
     if dv.route in ("frozen", "modal") and s.parent is not None:
         parent = _partial_weights(s.parent, dv._parent_values(p), sampling)
@@ -236,15 +305,14 @@ def _partial_weights(dv: DesignVector, p: NDArray, sampling: dict) -> dict[int, 
     return {j: raw[..., i].ravel() for j, i in selected.items()}
 
 
-def _complex_column(sample, baseline, x, j, h):
-    trial = x.astype(complex)
-    trial[j] += 1j * h
+def _complex_velocity(sample, baseline, trial, h):
     token = _REQUIRE_SMOOTH_DCP_PEAK.set(True)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", np.exceptions.ComplexWarning)
             coords = sample(trial)
-    except (GeometryError, SettingsError, TypeError, np.exceptions.ComplexWarning):
+    except (GeometryError, SettingsError, TypeError, ValueError, ArithmeticError,
+            RuntimeError, np.exceptions.ComplexWarning):
         return None
     finally:
         _REQUIRE_SMOOTH_DCP_PEAK.reset(token)
@@ -254,9 +322,11 @@ def _complex_column(sample, baseline, x, j, h):
         or not np.isfinite(coords).all()
     ):
         return None
-    column = coords.imag.ravel() / h
-    if not np.isfinite(column).all():
-        return None
+    velocity = coords.imag.ravel() / h
+    return velocity if np.isfinite(velocity).all() else None
+
+
+def _smooth_complex_velocity(baseline, column, difference_samples):
     # Probe every component. Two one-sided comparisons also distinguish a
     # smooth derivative from a kink whose centered difference happens to agree.
     eps = np.finfo(float).eps
@@ -266,19 +336,31 @@ def _complex_column(sample, baseline, x, j, h):
     for reduction in (1, 8, 32, 128, 512):
         probe = np.cbrt(eps) / reduction
         try:
-            left, right, back, forward = _difference_samples(sample, baseline, x, j, probe)
+            left, right, back, forward = difference_samples(probe)
         except (GeometryError, SettingsError):
             continue
         step = back + forward
         centered = back > 0 and forward > 0
         atol = (16 * step**2 if centered else 4 * step) * velocity + 32 * eps * scale / step
+        left, right = left.ravel(), right.ravel()
         matches = np.allclose((right - left) / step, column, rtol=2e-5, atol=atol)
         if matches and centered:
             atol = 4 * probe * velocity + 32 * eps * scale / min(back, forward)
             matches = np.allclose((base - left) / back, column, rtol=2e-5, atol=atol)
             matches &= np.allclose((right - base) / forward, column, rtol=2e-5, atol=atol)
         if matches:
-            return column
+            return True
+    return False
+
+
+def _complex_column(sample, baseline, x, j, h):
+    trial = x.astype(complex)
+    trial[j] += 1j * h
+    column = _complex_velocity(sample, baseline, trial, h)
+    if column is not None and _smooth_complex_velocity(
+        baseline, column, partial(_difference_samples, sample, baseline, x, j)
+    ):
+        return column
     return None
 
 
@@ -309,43 +391,269 @@ def _field_values(dv, x):
     return chart.blockage_factor, angle
 
 
-def _surface_matrix(dv, x, sampling, method, h, cs):
-    sample = partial(dv.sample_surface, **sampling)
-    xyz = sample(x)
+def _analytic_columns(dv, x, sampling):
     try:
-        full = dv.surface_jacobian(x, **sampling)
+        full = dv._surface_columns(x, **sampling)
     except SettingsError:
         # A valid real surface need not expose every analytic span-weight basis.
         full = None
     if full is None:
         weights = _partial_weights(dv, dv.decode(x), sampling)
         widths = dv._width
-        analytic = {j: column * widths[j] for j, column in weights.items()}
+        return {j: col for j, raw in weights.items()
+                if np.isfinite(col := raw * widths[j]).all()}
+    return {j: col for j, col in enumerate(full.T) if np.isfinite(col).all()}
+
+
+def _surface_column(dv, sample, xyz, x, j, analytic, method, h, cs, *, report=False):
+    complex_col = None
+    if method == "complex" or (j not in analytic and (report or method == "auto")):
+        complex_col = _complex_column(sample, xyz, x, j, cs)
+    cap = "analytic" if j in analytic else "complex" if complex_col is not None else "fd"
+    actual = cap if method == "auto" else method
+    if actual == "analytic" and j in analytic:
+        column = analytic[j]
+    elif actual == "complex" and complex_col is not None:
+        column = complex_col
+    elif actual == "fd":
+        column = _finite_difference(sample, xyz, x, j, h)
     else:
-        analytic = dict(enumerate(full.T))
+        raise SettingsError(f"Surface variable {dv.names[j]} lacks {actual} derivatives. Use auto.")
+    if not np.isfinite(column).all():
+        raise GeometryError("Nonfinite surface derivative. Check geometry and step.")
+    return column, cap, actual
+
+
+def _surface_matrix(dv, x, sampling, method, h, cs):
+    sample = partial(dv.sample_surface, **sampling)
+    xyz = sample(x)
+    analytic = _analytic_columns(dv, x, sampling)
     matrix = np.empty((xyz.size, dv.size))
     capabilities, methods = {}, {}
     for j, name in enumerate(dv.names):
-        complex_col = None
-        if j not in analytic or method == "complex":
-            complex_col = _complex_column(sample, xyz, x, j, cs)
-        cap = "analytic" if j in analytic else "complex" if complex_col is not None else "fd"
-        actual = cap if method == "auto" else method
-        if actual == "analytic" and j in analytic:
-            column = analytic[j]
-        elif actual == "complex" and complex_col is not None:
-            column = complex_col
-        elif actual == "fd":
-            column = _finite_difference(sample, xyz, x, j, h)
-        else:
-            raise SettingsError(f"Surface variable {name} lacks {actual} derivatives. Use auto.")
+        column, cap, actual = _surface_column(
+            dv, sample, xyz, x, j, analytic, method, h, cs, report=True
+        )
         matrix[:, j] = column
         capabilities[name], methods[name] = cap, actual
     return xyz, matrix, capabilities, methods
 
 
-def _margin_sampler(dv, x, limits):
-    margins = dv.check(x, limits=limits).margins
+def _derivative_settings(dv, x, method, step, complex_step, sampling):
+    if not isinstance(dv, DesignVector):
+        raise SettingsError("Supply a DesignVector to differentiate.")
+    if not isinstance(method, str) or method not in ("auto", "analytic", "complex", "fd"):
+        raise SettingsError("Choose auto, analytic, complex or fd differentiation.")
+    if sampling.keys() - {"span", "n_span", "n_chord", "edge_points"}:
+        raise SettingsError("Use span, n_span, n_chord or edge_points for surface sampling.")
+    point = _vector(dv.x0 if x is None else x, dv.size, "normalized design point", complex_ok=False)
+    if np.any((point < 0) | (point > 1)):
+        raise SettingsError("Choose normalized design coordinates in [0, 1].")
+    h = _positive(np.cbrt(np.finfo(float).eps) if step is None else step, "step")
+    return point, h, _positive(complex_step, "complex_step")
+
+
+def _direction_samples(sample, baseline, x, direction, bounds, step):
+    back, forward = np.minimum(step, bounds)
+    lo = np.clip(x - back * direction, 0, 1)
+    hi = np.clip(x + forward * direction, 0, 1)
+    if np.array_equal(lo, x):
+        back = 0.0
+    if np.array_equal(hi, x):
+        forward = 0.0
+    if not (back or forward):
+        raise SettingsError("No feasible finite difference step along this parameter direction.")
+    if not (back and forward) and baseline is None:
+        baseline = sample(x)
+    left = sample(lo) if back else baseline
+    right = sample(hi) if forward else baseline
+    return left, right, back, forward
+
+
+def surface_jvp(
+    dv: DesignVector,
+    v: ArrayLike,
+    *,
+    x: ArrayLike | None = None,
+    method: Literal["auto", "analytic", "complex", "fd"] = "auto",
+    step: float | None = None,
+    complex_step: float = 1e-20,
+    **sampling: Any,
+) -> NDArray:
+    """Apply the surface derivative to one normalized parameter direction.
+
+    Parameters
+    ----------
+    dv, v, x : DesignVector, array_like, array_like, optional
+        Design, real parameter direction and evaluation point in [0, 1].
+        The point defaults to `dv.x0`.
+    method : {"auto", "analytic", "complex", "fd"}
+        Auto uses analytic columns when available for the entire direction,
+        then a checked directional complex step, then directional differences.
+        Auto and complex use coordinate columns when neither direction
+        admits a real probe at the box boundary.
+    step, complex_step : float, optional
+        Normalized real and imaginary increments. Real steps are shortened
+        to stay in the design box, using both sides when feasible.
+    **sampling
+        Fixed sampling arguments of `DesignVector.sample_surface`.
+
+    Returns
+    -------
+    ndarray
+        Cartesian velocity in metres per normalized step, with axes
+        (side, span, chord, XYZ).
+
+    Examples
+    --------
+    >>> from paraturbo.cases import load
+    >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=1)
+    >>> surface_jvp(dv, [1], n_span=3, n_chord=5).shape
+    (2, 3, 5, 3)
+    """
+    point, h, cs = _derivative_settings(dv, x, method, step, complex_step, sampling)
+    v = _vector(v, dv.size, "parameter direction", complex_ok=False)
+    sample = partial(dv.sample_surface, **sampling)
+    active = np.flatnonzero(v)
+    if not active.size:
+        return np.zeros_like(sample(point), dtype=float)
+
+    if method in ("auto", "analytic"):
+        columns = _analytic_columns(dv, point, sampling)
+        if all(j in columns for j in active):
+            matrix = np.column_stack([columns[j] for j in active])
+            velocity = (matrix @ v[active]).reshape(sample(point).shape)
+            return _finite_velocity(velocity)
+        if method == "analytic":
+            raise SettingsError("An active surface variable lacks analytic derivatives. Use auto.")
+
+    baseline = velocity = None
+    if method in ("auto", "complex"):
+        baseline = sample(point)
+        trial = point.astype(complex) + 1j * cs * v
+        velocity = _complex_velocity(sample, baseline, trial, cs)
+
+    # Scale before taking the norm to keep very small directions nonzero.
+    scale = np.max(abs(v))
+    scaled = v / scale
+    norm = np.linalg.norm(scaled)
+    direction = scaled / norm
+    moving = direction != 0
+    delta = direction[moving]
+    distances = np.where(delta > 0, point[moving], 1 - point[moving])
+    with np.errstate(over="ignore"):
+        bounds = (
+            np.min(distances / abs(delta)),
+            np.min((1 - distances) / abs(delta)),
+        )
+    if method in ("auto", "complex") and not any(bounds):
+        analytic = columns if method == "auto" else {}
+        velocity = np.zeros(baseline.size)
+        for j in active:
+            column, _, _ = _surface_column(dv, sample, baseline, point, j, analytic, method, h, cs)
+            velocity += v[j] * column
+        return _finite_velocity(velocity.reshape(baseline.shape))
+    difference = partial(_direction_samples, sample, baseline, point, direction, bounds)
+    if velocity is not None and _smooth_complex_velocity(
+        baseline, (velocity / scale) / norm, difference
+    ):
+        return _finite_velocity(velocity.reshape(baseline.shape))
+    if method == "complex":
+        raise SettingsError("The surface direction lacks complex derivatives. Use auto.")
+    left, right, back, forward = difference(h)
+    return _finite_velocity(((right - left) / (back + forward)) * norm * scale)
+
+
+def _finite_velocity(velocity: NDArray) -> NDArray:
+    velocity = np.asarray(velocity, dtype=float)
+    if not np.isfinite(velocity).all():
+        raise GeometryError("Nonfinite surface derivative. Check geometry and step.")
+    return velocity
+
+
+def _covector_batch(
+    value: ArrayLike, shape: tuple[int, ...], label: str
+) -> tuple[NDArray, bool]:
+    a = _numeric(value, label)
+    size = int(np.prod(shape))
+    flat = (size,)
+    if a.shape in (shape, flat):
+        return a.reshape(1, size), True
+    if a.ndim and a.shape[1:] in (shape, flat):
+        return a.reshape(a.shape[0], size), False
+    raise SettingsError(f"Supply {label} with shape {shape} or {flat}, optionally batched.")
+
+
+def _contract_surface(loads, columns, size, single):
+    result = np.empty((len(loads), size))
+    # Use the same contiguous reduction for dense, streamed and batched loads.
+    for j, column in enumerate(columns):
+        result[:, j] = np.multiply(loads, column, order="C").sum(axis=1)
+    return result[0] if single else result
+
+
+def surface_vjp(
+    dv: DesignVector,
+    covector: ArrayLike,
+    *,
+    x: ArrayLike | None = None,
+    method: Literal["auto", "analytic", "complex", "fd"] = "auto",
+    step: float | None = None,
+    complex_step: float = 1e-20,
+    **sampling: Any,
+) -> NDArray:
+    """Pull back one or more surface covectors, contracting one column at a time.
+
+    Parameters
+    ----------
+    dv, x, method, step, complex_step, **sampling
+        See `jacobian` for differentiation at fixed material stations.
+    covector : array_like
+        Nodal covector in (side, span, chord, XYZ) order, or its C-order
+        flattening. A leading axis batches independent loads. Values pair
+        with Cartesian surface displacements in metres.
+
+    Returns
+    -------
+    ndarray
+        One covector in normalized design coordinates, or one per batch row.
+
+    Examples
+    --------
+    >>> from paraturbo.cases import load
+    >>> dv = DesignVector.modification(load("rotor37"), laws=("lean",), stations=1)
+    >>> surface_vjp(dv, np.ones((2, 3, 5, 3)), n_span=3, n_chord=5).shape
+    (1,)
+    """
+    point, h, cs = _derivative_settings(dv, x, method, step, complex_step, sampling)
+    sample = partial(dv.sample_surface, **sampling)
+    xyz = sample(point)
+    loads, single = _covector_batch(covector, xyz.shape, "surface covector")
+    columns = _analytic_columns(dv, point, sampling) if method in ("auto", "analytic") else {}
+    evaluated = (
+        _surface_column(dv, sample, xyz, point, j, columns, method, h, cs)[0]
+        for j in range(dv.size)
+    )
+    return _contract_surface(loads, evaluated, dv.size, single)
+
+
+def _arc_tangent(xyz: NDArray, axis: int) -> NDArray:
+    lines = np.moveaxis(xyz, axis, -2)
+    tangent = np.zeros_like(lines)
+    for i in np.ndindex(lines.shape[:-2]):
+        points = lines[i]
+        lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
+        arc = np.r_[0.0, np.cumsum(lengths)]
+        # Reuse each distinct station's tangent at coincident samples.
+        arc, indices, inverse = np.unique(arc, return_index=True, return_inverse=True)
+        if len(arc) > 1:
+            tangent[i] = np.gradient(
+                points[indices], arc, axis=0, edge_order=min(2, len(arc) - 1)
+            )[inverse]
+    return np.moveaxis(tangent, -2, axis)
+
+
+def _margin_sampler(dv, limits, margins):
     keys = tuple(margins)
 
     def evaluate(point):
@@ -409,8 +717,6 @@ def jacobian(
     >>> jacobian(dv, outputs="valid").capabilities["valid"]["lean[0]"]
     'non_differentiable'
     """
-    if not isinstance(dv, DesignVector):
-        raise SettingsError("Supply a DesignVector to differentiate.")
     discrete = ("valid", "failed", "warnings")
     try:
         requested = tuple(dict.fromkeys((outputs,) if isinstance(outputs, str) else outputs))
@@ -420,19 +726,11 @@ def jacobian(
         k not in ("surface", "margins", "fields", *discrete) for k in requested
     ):
         raise SettingsError("Choose surface, margins, fields, valid, failed or warnings outputs.")
-    if method not in ("auto", "analytic", "complex", "fd"):
-        raise SettingsError("Choose auto, analytic, complex or fd differentiation.")
+    x, h, cs = _derivative_settings(dv, x, method, step, complex_step, sampling)
     if method != "auto" and any(k in discrete for k in requested):
         raise SettingsError("Discrete outputs are non_differentiable. Use method='auto'.")
     if method in ("analytic", "complex") and any(k != "surface" for k in requested):
         raise SettingsError(f"Use auto or fd for margins and fields instead of {method!r}.")
-    if sampling.keys() - {"span", "n_span", "n_chord", "edge_points"}:
-        raise SettingsError("Use span, n_span, n_chord or edge_points for surface sampling.")
-    x = _vector(dv.x0 if x is None else x, dv.size, "normalized design point", complex_ok=False)
-    if np.any((x < 0) | (x > 1)):
-        raise SettingsError("Choose normalized design coordinates in [0, 1].")
-    h = _positive(np.cbrt(np.finfo(float).eps) if step is None else step, "step")
-    cs = _positive(complex_step, "complex_step")
     xyz, mask = None, None
     margin_names: tuple[str, ...] = ()
     matrices, capabilities, methods_used = {}, {}, {}
@@ -444,7 +742,10 @@ def jacobian(
             caps = used = dict.fromkeys(dv.names, "non_differentiable")
         else:
             if k == "margins":
-                evaluate, baseline, margin_names = _margin_sampler(dv, x, limits)
+                report = dv.check(x, limits=limits)
+                evaluate, baseline, margin_names = _margin_sampler(
+                    dv, report.limits, report.margins
+                )
             else:
                 evaluate, baseline, mask = _field_sampler(dv, x)
             matrix = np.empty((baseline.size, dv.size))
@@ -479,6 +780,27 @@ class _SurfaceFE:
 
     def operator(self, eps1, eps2):
         return eps1 * self.mass + eps2 * self.stiffness
+
+
+def _resolve_eps2(
+    fe: _SurfaceFE,
+    eps1: float,
+    eps2: float | None,
+    length_scale: float | None,
+    length_ratio: float | None,
+) -> float:
+    if sum(value is not None for value in (eps2, length_scale, length_ratio)) > 1:
+        raise SettingsError("Specify at most one of eps2, length_scale or length_ratio.")
+    if eps2 is not None:
+        return _positive(eps2, "eps2", allow_zero=True)
+    if length_scale is not None:
+        ell = _positive(length_scale, "length_scale", allow_zero=True)
+        return eps1 * ell * ell
+    if length_ratio is not None:
+        ratio = _positive(length_ratio, "length_ratio", allow_zero=True)
+        area = float(fe.mass.sum())
+        return eps1 * (ratio * ratio) * area
+    return 1e-4
 
 
 def _surface_fe(xyz: ArrayLike, tie_edges: bool) -> _SurfaceFE:
@@ -547,9 +869,11 @@ def sobolev_smooth_surface(
     gradient: ArrayLike,
     *,
     eps1: float = 1.0,
-    eps2: float = 1e-4,
+    eps2: float | None = None,
     input_kind: Literal["covector", "field"] = "covector",
     tie_edges: bool = True,
+    length_scale: float | None = None,
+    length_ratio: float | None = None,
 ) -> NDArray:
     """Solve a surface H1 Riesz problem, componentwise on Q1 quadrilaterals.
 
@@ -561,6 +885,10 @@ def sobolev_smooth_surface(
         Nodal scalar or XYZ values, with the same material ordering.
     eps1, eps2 : float
         Positive mass and nonnegative stiffness weights. eps2/eps1 is in m².
+    length_scale, length_ratio : float, optional
+        Smoothing length in metres, or as a fraction of sqrt(surface area).
+        Supply at most one of eps2, length_scale and length_ratio. The
+        default stiffness weight is 1e-4.
     input_kind : {"covector", "field"}
         A covector supplies nodal loads. A field supplies a density and is
         integrated against the shape functions before assembly. Thus the
@@ -585,8 +913,8 @@ def sobolev_smooth_surface(
     True
     """
     eps1 = _positive(eps1, "eps1")
-    eps2 = _positive(eps2, "eps2", allow_zero=True)
     fe = _surface_fe(xyz, tie_edges)
+    eps2 = _resolve_eps2(fe, eps1, eps2, length_scale, length_ratio)
     g = _numeric(gradient, "nodal scalar or vector values")
     if g.shape not in (fe.shape, fe.shape[:-1]):
         raise SettingsError("Supply a scalar or XYZ value at each surface node.")
@@ -632,6 +960,30 @@ class SobolevMetric(ResultMixin):
     _factor: tuple[NDArray, bool]
     _jacobian: NDArray
     _fe: _SurfaceFE
+
+    @property
+    def length_scale_m(self) -> float:
+        """Return the physical smoothing length in metres.
+
+        Examples
+        --------
+        >>> xyz = np.stack(np.meshgrid([0., 1.], [0., 1.], [0., 1.]), axis=-1)
+        >>> sobolev_metric(np.ones((xyz.size, 1)), xyz, length_scale=.02).length_scale_m
+        0.02
+        """
+        return float(np.sqrt(self.eps2 / self.eps1))
+
+    @property
+    def surface_area_m2(self) -> float:
+        """Return the integrated area of both skins in square metres.
+
+        Examples
+        --------
+        >>> xyz = np.stack(np.meshgrid([0., 1.], [0., 1.], [0., 1.]), axis=-1)
+        >>> np.isclose(sobolev_metric(np.ones((xyz.size, 1)), xyz).surface_area_m2, 2.0).item()
+        True
+        """
+        return float(self._fe.mass.sum())
 
     def solve(self, g_p: ArrayLike) -> NDArray:
         """Solve B d = g_p for a normalized parameter-space update."""
@@ -692,9 +1044,11 @@ def sobolev_metric(
     xyz: ArrayLike | None = None,
     *,
     eps1: float = 1.0,
-    eps2: float = 1e-4,
+    eps2: float | None = None,
     eps3: float = 1e-8,
     tie_edges: bool = True,
+    length_scale: float | None = None,
+    length_ratio: float | None = None,
 ) -> SobolevMetric:
     r"""Pull the weak surface Helmholtz operator back to normalized design coordinates.
 
@@ -707,6 +1061,10 @@ def sobolev_metric(
     eps1, eps2, eps3 : float
         Mass, stiffness and parameter identity weights. eps1 and eps3 must be
         positive, eps2 nonnegative.
+    length_scale, length_ratio : float, optional
+        Smoothing length in metres, or as a fraction of sqrt(surface area).
+        Supply at most one of eps2, length_scale and length_ratio. The
+        default stiffness weight is 1e-4.
     tie_edges : bool
         Identify homologous coincident LE/TE nodes.
 
@@ -731,7 +1089,6 @@ def sobolev_metric(
     True
     """
     eps1 = _positive(eps1, "eps1")
-    eps2 = _positive(eps2, "eps2", allow_zero=True)
     eps3 = _positive(eps3, "eps3")
     if isinstance(jacobian, JacobianResult):
         if xyz is None:
@@ -744,6 +1101,7 @@ def sobolev_metric(
     if xyz is None:
         raise SettingsError("Supply surface XYZ with the Jacobian matrix.")
     fe = _surface_fe(xyz, tie_edges)
+    eps2 = _resolve_eps2(fe, eps1, eps2, length_scale, length_ratio)
     matrix = _numeric(jacobian, "surface Jacobian")
     if matrix.ndim != 2 or matrix.shape[0] != 3 * len(fe.gid) or not matrix.shape[1]:
         raise SettingsError("Supply a Jacobian with xyz.size rows and at least one column.")

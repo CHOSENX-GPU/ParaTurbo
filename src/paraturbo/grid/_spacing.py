@@ -4,16 +4,54 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import TypeAlias
+from typing import TYPE_CHECKING, TypeAlias
 
 import numpy as np
 from numpy.typing import NDArray
 
 from paraturbo.errors import GeometryError
+from paraturbo.geometry._cuts import row_edges
+
+if TYPE_CHECKING:
+    from paraturbo.geometry.model import BladeRow
 
 Array: TypeAlias = NDArray[np.float64]
 Walls: TypeAlias = Mapping[str, Callable[[Array], Array]]
 Edge: TypeAlias = tuple[str, Array, Array]
+
+
+def _skin_edges(skin) -> tuple[Array, Array]:
+    xyz = skin.lower_xyz[:, [0, -1]]
+    zr = np.stack((xyz[..., 2], np.hypot(xyz[..., 0], xyz[..., 1])), axis=-1)
+    return zr[:, 0], zr[:, 1]
+
+
+def _family_envelope(
+    row: BladeRow, eta: Array, walls: Walls, domain: tuple[float, float],
+    main_edges: tuple[Array, Array] | None = None,
+) -> tuple[Array, Array]:
+    edges = []
+    for k, family in enumerate(row.blade_families):
+        if k == 0 and main_edges is not None:
+            edges.append(main_edges)
+        else:
+            _, le, te = row_edges(family, eta)
+            for edge in (le, te):
+                # Evaluate the cut radius exactly to remove the span solver's residual.
+                edge[:, 1] = family.radius(edge[:, 0], eta)
+            edges.append((le, te))
+    envelope = []
+    for label, curves, extremum in zip(("LE", "TE"), zip(*edges, strict=True),
+                                      (np.min, np.max), strict=True):
+        traces = [_edge_trace(walls, f"{row.name} {label}", edge, domain) for edge in curves]
+        # Keep all piecewise-linear donor knots and extend each edge by its nearest
+        # endpoint through the uncovered span, as for a single-family interface.
+        common = np.unique(np.concatenate([s for s, _ in traces]))
+        common = common[np.r_[True, np.diff(common) > 64 * np.finfo(float).eps]]
+        z = extremum([np.interp(common, s, z) for s, z in traces], axis=0)
+        hub, shroud = _radii(walls, z)
+        envelope.append(np.column_stack((z, hub + common * (shroud - hub))))
+    return envelope[0], envelope[1]
 
 
 def nearest_edge_nodes(

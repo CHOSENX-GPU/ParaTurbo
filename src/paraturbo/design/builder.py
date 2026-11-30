@@ -14,35 +14,46 @@ from typing import TYPE_CHECKING, Literal, Self
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from scipy.interpolate import CubicSpline
 
 from paraturbo import law as span_law
+from paraturbo.design._engineering_spec import BUILDER_UNITS as _UNITS
+from paraturbo.design._engineering_spec import EDGE_CURVES as _EDGE_CURVES
+from paraturbo.design._engineering_spec import KERNEL_LAWS as _LAWS
+from paraturbo.design._engineering_spec import SCALAR_CONTROLS as _SCALAR_CONTROLS
 from paraturbo.design.conventions import flow_to_machine
-from paraturbo.design.modify import BladeModifier, Modification
+from paraturbo.design.modify import (
+    BladeModifier,
+    Modification,
+    _cells,
+    _conformal_span_partial,
+    _section_stream,
+    _stacking_tangent,
+    law_basis,
+)
 from paraturbo.design.spanlaw import SpanLaw
 from paraturbo.errors import GeometryError, InvalidDesignError, ParaTurboError, SettingsError
-from paraturbo.geometry._cuts import SIDES, span_cut
+from paraturbo.geometry._cuts import SIDES, row_edges, span_cut
 from paraturbo.geometry.model import BladeRow, Machine
 from paraturbo.geometry.stream import StreamSurface
 from paraturbo.results import YamlMixin, _plain, _read_yaml
 
+from . import _engineering_spec
+
 if TYPE_CHECKING:
     from paraturbo.design.checks import CheckLimits
+    from paraturbo.design.vector import DesignVector, _Bound
 
 _DESIGN = "paraturbo.design"
 Stacking = Literal["centroid", "le", "te"] | float
-_UNITS = {
-    "sweep": ("m", "mm", "chord", "mprime"),
-    "lean": ("rad", "deg", "m", "mm", "pitch"),
-    "stagger": ("rad", "deg"),
-    "recamber_le": ("rad", "deg"),
-    "recamber_te": ("rad", "deg"),
-    "thickness_scale": ("fraction",),
-    "forward_sweep_hub": ("m", "mm"),
-    "forward_sweep_casing": ("m", "mm"),
-    "dihedral_hub": ("rad", "deg"),
-    "dihedral_casing": ("rad", "deg"),
-}
+_SWEEP_UNITS = _engineering_spec.SWEEP_UNITS
+_SIDE_UNITS = _engineering_spec.SIDE_UNITS
 _END_EXTENT = 0.3  # Same default span support as law.ends.
+_CURVE_STATIONS = 33
+_UNSET = object()
+_LEGACY_SCALARS = ("stacking", "le_extent", "te_extent")
+_STAGE_KEYS = {"laws", "stacking", *_SCALAR_CONTROLS, *_EDGE_CURVES}
+_DEFAULT_ENG = Modification()
 
 
 def _optional_module(name: str) -> ModuleType | None:
@@ -229,18 +240,29 @@ class _SectionMetric:
     mprime: float
     radius: float
     chord_m: float
+    edge_q: tuple[float, float]
     beta: float
     height_m: float
 
-    def sweep(self, dm: float) -> float:
-        end = self.m + dm
+    @property
+    def mprime_chord(self) -> float:
+        return self.edge_q[1] - self.edge_q[0]
+
+    def sweep(self, dm: float, edge: int | None = None) -> float:
+        z, q, _ = self.sweep_endpoint(dm, edge)
+        return float(self.stream.coordinates(z)[1] - q)
+
+    def sweep_endpoint(self, dm, edge):
+        q = self.mprime if edge is None else self.edge_q[edge]
+        m = self.m if edge is None else self.stream.coordinates(self.stream.z_at_mprime(q))[0]
+        end = m + dm
         if not self.stream.m[0] <= end <= self.stream.m[-1]:
             raise GeometryError("Sweep leaves the stream surface; reduce the requested offset.")
-        z, _ = self.stream.zr_at_m(end)
-        return float(self.stream.coordinates(z)[1] - self.mprime)
+        z, radius = self.stream.zr_at_m(end)
+        return z, q, radius
 
 
-def _section_metric(row: BladeRow, eta: float, pivot: Stacking) -> _SectionMetric:
+def _section_metric(row: BladeRow, eta: float, pivot: Stacking, incoming=None, eta_p=None):
     hub, tip = row.hub.points[:, 0], row.casing.points[:, 0]
     knots = np.union1d(hub, tip)
     z = knots[(knots >= max(hub[0], tip[0])) & (knots <= min(hub[-1], tip[-1]))]
@@ -248,11 +270,34 @@ def _section_metric(row: BladeRow, eta: float, pivot: Stacking) -> _SectionMetri
     positive = r > 0
     stream = StreamSurface(np.column_stack((z[positive], r[positive])))
     section = {}
-    for side in SIDES:
-        xyz, _ = span_cut(row, side, row.surface.chord, eta)
+    tangents = {}
+    if incoming is not None:
+        partials = _MetricPartials(stream, row.casing(stream.z) - row.hub(stream.z), eta_p)
+        nodal = incoming.reshape(2, *row.surface.samples["pressure"].shape, incoming.shape[1])
+        axes, u = row.surface.span, row.surface.chord
+        basis = CubicSpline(axes, np.eye(len(axes)))
+    for j, side in enumerate(SIDES):
+        xyz, span = span_cut(row, side, row.surface.chord, eta)
         q = stream.coordinates(xyz[:, 2])[1]
         theta = np.unwrap(np.arctan2(xyz[:, 1], xyz[:, 0]))
         section[side] = np.column_stack((q, theta))
+        if incoming is not None:
+            inner = np.clip(span, axes[0], axes[-1])
+            weights = basis(inner) + (span - inner)[:, None] * basis(inner, 1)
+            xyz_p = np.einsum("cs,sckp->ckp", weights, nodal[j])
+            radius = np.linalg.norm(xyz[:, :2], axis=1)
+            radial = xyz[:, :2] / radius[:, None]
+            t = row.surface.evaluate(side, span, u, ds=1)
+            i, slope = partials.segment(xyz[:, 2])
+            height = partials.height[i] + partials.height_slope[i] * (xyz[:, 2] - stream.z[i])
+            normal = np.column_stack((radial, -slope))
+            residual_s = np.einsum("ck,ck->c", normal, t)
+            residual_p = np.einsum("ck,ckp->cp", normal, xyz_p) - height[:, None] * eta_p
+            xyz_p -= t[..., None] * (residual_p / residual_s[:, None])[:, None, :]
+            _, q_p = partials.coordinates(xyz[:, 2], xyz_p[:, 2])
+            azimuth = radial[:, ::-1] * [-1, 1] / radius[:, None]
+            theta_p = np.einsum("ck,ckp->cp", azimuth, xyz_p[:, :2])
+            tangents[side] = np.stack((q_p, theta_p), axis=1)
     pressure, suction = section["pressure"], section["suction"]
     suction[:, 1] -= 2 * np.pi * np.rint((suction[0, 1] - pressure[0, 1]) / (2 * np.pi))
     ring = np.concatenate((pressure, suction[::-1]))
@@ -263,8 +308,85 @@ def _section_metric(row: BladeRow, eta: float, pivot: Stacking) -> _SectionMetri
     edge_z = stream.z_at_mprime([le[0], te[0]])
     chord_m = float(np.diff(stream.coordinates(edge_z)[0])[0])
     beta = float(np.arctan2(te[1] - le[1], te[0] - le[0]))
-    return _SectionMetric(stream, m, q, float(r0), chord_m, beta,
-                          float(row.casing(z0) - row.hub(z0)))
+    metric = _SectionMetric(stream, m, q, float(r0), chord_m, (float(le[0]), float(te[0])), beta,
+                            float(row.casing(z0) - row.hub(z0)))
+    if incoming is None:
+        return metric
+    ring_p = np.concatenate((tangents["pressure"], tangents["suction"][::-1]))
+    q_p = _stacking_tangent(ring, pivot, ring_p)[0]
+    le_p, te_p = ring_p[[np.argmin(ring[:, 0]), np.argmax(ring[:, 0])], 0]
+    return metric, _MetricTangent(partials, z0, q_p, edge_z, np.stack((le_p, te_p)))
+
+
+class _MetricPartials:
+    """Active segment derivatives of a section's fixed-wall meridian."""
+
+    def __init__(self, stream, height, eta_p):
+        self.stream, self.height, self.eta_p = stream, height, eta_p
+        length = np.diff(stream.z)
+        self.slope = np.diff(stream.r) / length
+        self.height_slope = np.diff(height) / length
+        self.m_eta = np.r_[0, np.cumsum(length * self.metric_eta(self.slope, self.height_slope))]
+        self.q_eta = np.r_[0, np.cumsum(_conformal_span_partial(
+            length, stream.r[:-1], self.slope, height[:-1], self.height_slope
+        ))]
+
+    @staticmethod
+    def metric_eta(slope, slope_eta):
+        return slope * slope_eta / np.hypot(1, slope)
+
+    def segment(self, z):
+        i = _cells(z, self.stream.z)
+        return i, self.slope[i]
+
+    def data(self, z):
+        i, slope = self.segment(z)
+        dz = z - self.stream.z[i]
+        r = self.stream.r[i]
+        dh = self.height_slope[i]
+        m_eta = self.m_eta[i] + dz * self.metric_eta(slope, dh)
+        q_eta = self.q_eta[i] + _conformal_span_partial(dz, r, slope, self.height[i], dh)
+        return np.hypot(1, slope), r + slope * dz, m_eta, q_eta
+
+    def coordinates(self, z, z_p):
+        metric, r, m_eta, q_eta = (a[..., None] for a in self.data(z))
+        return metric * z_p + m_eta * self.eta_p, metric / r * z_p + q_eta * self.eta_p
+
+    def at_q(self, z, q_p):
+        metric, r, _, q_eta = (a[..., None] for a in self.data(z))
+        return (q_p - q_eta * self.eta_p) * r / metric
+
+
+@dataclass(frozen=True)
+class _MetricTangent:
+    partials: _MetricPartials
+    z: float
+    q_p: NDArray
+    edge_z: NDArray
+    edge_q_p: NDArray
+
+    @property
+    def chord_m(self):
+        m, _ = self.partials.coordinates(
+            self.edge_z, self.partials.at_q(self.edge_z, self.edge_q_p)
+        )
+        return m[1] - m[0]
+
+    @property
+    def radius(self):
+        p = self.partials
+        i, slope = p.segment(self.z)
+        height = p.height[i] + (self.z - p.stream.z[i]) * p.height_slope[i]
+        return height * p.eta_p + slope * p.at_q(self.z, self.q_p)
+
+    def sweep(self, end_z, end_r, edge, dm_p):
+        p = self.partials
+        start, start_q_p = (self.z, self.q_p) if edge is None else (
+            self.edge_z[edge], self.edge_q_p[edge]
+        )
+        m_p, _ = p.coordinates(start, p.at_q(start, start_q_p))
+        _, _, m_eta, q_eta = p.data(end_z)
+        return (m_p + dm_p - m_eta * p.eta_p) / end_r + q_eta * p.eta_p - start_q_p
 
 
 def _pivot_mprime(ring: NDArray, le: NDArray, te: NDArray, pivot: Stacking) -> float:
@@ -324,9 +446,168 @@ def _length(value, units: str):
     return value * 1e-3 if units == "mm" else value
 
 
+def _input(name, value, units) -> _Input:
+    if units not in _UNITS[name]:
+        raise SettingsError(f"Choose {name} units from {', '.join(_UNITS[name])}.")
+    return _Input(span_law.as_law(value), units)
+
+
+@dataclass(frozen=True)
+class _Curve:
+    points_m: tuple[tuple[float, float], ...]
+    mode: str
+    preserve_stagger: bool
+
+    @classmethod
+    def from_points(cls, points, units, mode, preserve_stagger):
+        if units not in ("m", "mm") or mode not in ("stretch", "sweep"):
+            raise SettingsError("Use edge curve units 'm' or 'mm' and mode 'stretch' or 'sweep'.")
+        if type(preserve_stagger) is not bool:
+            raise SettingsError("Set preserve_stagger to True or False.")
+        try:
+            zr = np.asarray(points)
+        except (TypeError, ValueError) as exc:
+            raise SettingsError("Supply two or more finite edge curve (z, r) points.") from exc
+        if (zr.ndim != 2 or zr.shape[1] != 2 or len(zr) < 2 or zr.dtype.kind not in "iuf"
+                or not np.isfinite(zr).all()):
+            raise SettingsError("Supply at least two finite real edge curve (z, r) points.")
+        return cls(tuple(map(tuple, _length(zr, units).tolist())), mode, preserve_stagger)
+
+    def law(self, row: BladeRow, end: int) -> SpanLaw:
+        z, r = np.asarray(self.points_m).T
+        low = max(row.hub.points[0, 0], row.casing.points[0, 0])
+        high = min(row.hub.points[-1, 0], row.casing.points[-1, 0])
+        hub, height = row.hub(z), row.casing(z) - row.hub(z)
+        if np.any((z < low) | (z > high) | (height <= 0)):
+            raise SettingsError("Keep edge curve points within the row's axial passage.")
+        eta = (r - hub) / height
+        if np.all(np.diff(eta) < 0):
+            eta, z, height = eta[::-1], z[::-1], height[::-1]
+        if np.any(np.diff(eta) <= 0):
+            raise SettingsError("Supply edge curve points in strictly monotone span order.")
+        # Fitted turning points can inherit radial residual from the span spline.
+        tol = 1e-11 / height
+        if np.any((eta < -tol) | (eta > 1 + tol)) or eta[0] > tol[0] or eta[-1] < 1 - tol[-1]:
+            raise SettingsError("Cover the trimmed blade span from hub to casing with the curve.")
+        eta[0], eta[-1] = 0, 1
+        grid = np.union1d(np.linspace(0, 1, _CURVE_STATIONS), eta)
+        baseline_z = row_edges(row, grid, te_midline=False)[1 + end][:, 0]
+        measured = baseline_z[np.searchsorted(grid, eta)]
+        delta_z = z - measured
+        # Recognize an unmodified trace at its input knots before interpolation
+        # so a sparse replay of a curved baseline cannot create displacement.
+        if np.all(np.abs(delta_z) <= 5e-13):
+            return _DEFAULT_ENG.sweep
+        if end and row.te_type == "cut":
+            seam = span_cut(row, "cap", 0.5, eta)[0][:, 2]
+        else:
+            seam = span_cut(row, "suction", float(end), eta)[0][:, 2]
+        if np.all(np.abs(z - seam) <= 5e-13):
+            return _DEFAULT_ENG.sweep
+        # Interpolate the requested axial correction. Interpolating the two
+        # absolute traces on different grids would alias baseline curvature
+        # into the correction, even for an almost rigid translation.
+        target_z = baseline_z + np.interp(grid, eta, delta_z)
+        offsets = np.array([
+            np.diff(_section_stream(row, float(s)).coordinates([base, target])[1])[0]
+            for s, base, target in zip(grid, baseline_z, target_z, strict=True)
+        ])
+        return _KernelLaw(lambda span: np.interp(span, grid, offsets), grid)
+
+
+@dataclass(frozen=True)
+class _EngStage:
+    inputs: Mapping[str, _Input] = field(default_factory=dict)
+    scalars: Mapping = field(default_factory=dict)
+    curves: Mapping[str, _Curve] = field(default_factory=dict)
+
+    def __post_init__(self):
+        Modification(**self.scalars)
+        for edge in ("le", "te"):
+            shift, curve = f"{edge}_shift", f"{edge}_curve"
+            target = self.curves.get(curve)
+            if target is None:
+                continue
+            if shift in self.inputs:
+                raise SettingsError(f"Split {shift} and {curve} into ordered stages.")
+            if "sweep" in self.inputs and target.mode == "sweep":
+                raise SettingsError(f"Split sweep and {curve} into ordered stages.")
+        if len(self.curves) > 1 and any(curve.mode == "sweep" for curve in self.curves.values()):
+            raise SettingsError("Use one target edge curve per rigid sweep stage.")
+        for name in ("inputs", "scalars", "curves"):
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+
+    def setting(self, name):
+        return self.scalars.get(name, getattr(_DEFAULT_ENG, name))
+
+    def conflicts(self, scalars, clearing):
+        active = (self.inputs.keys() - clearing) | {
+            name for name, curve in self.curves.items() if curve.mode == "stretch"
+        }
+        return any(
+            value != self.setting(name)
+            and (bool(self.inputs or self.curves) if name == "stacking"
+                 else not active.isdisjoint(_SCALAR_CONTROLS[name]))
+            for name, value in scalars.items()
+        )
+
+    def to_record(self):
+        scalars = {name: value for name, value in self.scalars.items()
+                   if value != getattr(_DEFAULT_ENG, name)}
+        scalars.update({name: self.setting(name) for name in _LEGACY_SCALARS})
+        return {
+            **scalars,
+            "laws": {name: {"units": item.units, "law": span_law._to_record(item.law)}
+                     for name, item in self.inputs.items()},
+            **{name: {"points_m": curve.points_m, "mode": curve.mode,
+                      "preserve_stagger": curve.preserve_stagger}
+               for name, curve in self.curves.items()},
+        }
+
+    @classmethod
+    def from_record(cls, data):
+        if data.keys() - _STAGE_KEYS:
+            raise SettingsError("Use supported engineering stage keys and check their spelling.")
+        laws = data.get("laws", {})
+        if not isinstance(laws, Mapping):
+            raise SettingsError("Supply mapping 'laws' for the engineering stage.")
+        inputs = {}
+        for name, record in laws.items():
+            if name not in _UNITS:
+                raise SettingsError(f"Use a supported engineering law in place of {name!r}.")
+            inputs[name] = _input(name, span_law._from_record(record["law"]), record["units"])
+        curves = {}
+        scalars = {name: data[name] for name in data.keys() - {"laws", *_EDGE_CURVES}}
+        for side in SIDES:
+            name = f"{side}_thickness"
+            if name in inputs:
+                mode = _side_mode(inputs[name].units)
+                if scalars.setdefault(f"{name}_mode", mode) != mode:
+                    raise SettingsError(f"Match {name}_mode to the law's units.")
+        for name in _EDGE_CURVES:
+            if name in data:
+                record = data[name]
+                curve = _Curve.from_points(record["points_m"], "m", record["mode"],
+                                           record.get("preserve_stagger", False))
+                if curve.mode == "stretch":
+                    preserve = scalars.setdefault("edge_preserve_stagger", curve.preserve_stagger)
+                    if preserve != curve.preserve_stagger:
+                        raise SettingsError("Use consistent preserve_stagger in each edge stage.")
+                curves[name] = curve
+        return cls(inputs, scalars, curves)
+
+
+def _side_mode(units):
+    return "fraction" if units == "fraction" else "conformal"
+
+
 @dataclass(frozen=True, repr=False, eq=False)
 class Modifier(YamlMixin):
     """Bind immutable engineering settings and further operations to one baseline row.
+
+    Consecutive engineering controls share a stage until their settings
+    conflict, an operation is appended, or `stage()` is called. Each new
+    engineering stage starts with the default scalar settings.
 
     Examples
     --------
@@ -338,31 +619,91 @@ class Modifier(YamlMixin):
 
     machine: Machine
     row: int = 0
-    _inputs: Mapping[str, _Input] = field(default_factory=dict)
-    _pivot: Stacking = "centroid"
-    _extents: tuple[float, float] = (0.25, 0.25)
-    _operations: tuple[BladeModifier | _Spec, ...] = ()
+    _stages: tuple[_EngStage | BladeModifier | _Spec, ...] = ()
+    _sealed: bool = False
 
     def __post_init__(self) -> None:
-        """Validate the row, pivot and extent settings and protect the input mapping."""
+        """Validate the selected row."""
         _validate_row(self.machine, self.row)
-        Modification(stacking=self._pivot, le_extent=self._extents[0], te_extent=self._extents[1])
-        object.__setattr__(self, "_inputs", MappingProxyType(dict(self._inputs)))
 
     def __repr__(self) -> str:
         """Describe the selected row and number of settings."""
-        return (f"Modifier(row={self.row}, laws={len(self._inputs)}, "
+        laws = sum(len(entry.inputs) + len(entry.curves) for entry in self._stages
+                   if isinstance(entry, _EngStage))
+        return (f"Modifier(row={self.row}, laws={laws}, "
                 f"operations={len(self._operations)})")
 
-    def _with(self, name: str, value: span_law.LawInput | None, units: str) -> Self:
-        if units not in _UNITS[name]:
-            raise SettingsError(f"Choose {name} units from {', '.join(_UNITS[name])}.")
-        inputs = dict(self._inputs)
-        if value is None:
-            inputs.pop(name, None)
-        else:
-            inputs[name] = _Input(span_law.as_law(value), units)
-        return replace(self, _inputs=inputs)
+    @property
+    def _engineering_stages(self) -> tuple[_EngStage, ...]:
+        return tuple(entry for entry in self._stages if isinstance(entry, _EngStage))
+
+    @property
+    def _inputs(self) -> Mapping[str, _Input]:
+        return self._last_engineering.inputs
+
+    @property
+    def _pivot(self) -> Stacking:
+        return self._last_engineering.setting("stacking")
+
+    @property
+    def _extents(self) -> tuple[float, float]:
+        stage = self._last_engineering
+        return stage.setting("le_extent"), stage.setting("te_extent")
+
+    @property
+    def _operations(self) -> tuple[BladeModifier | _Spec, ...]:
+        return tuple(entry for entry in self._stages if not isinstance(entry, _EngStage))
+
+    @property
+    def _last_engineering(self) -> _EngStage:
+        stages = self._engineering_stages
+        return stages[-1] if stages else _EngStage()
+
+    def _update(self, inputs=(), *, curve=None, **scalars) -> Self:
+        trailing = self._stages[-1] if self._stages and not self._sealed else None
+        active = trailing if isinstance(trailing, _EngStage) else _EngStage()
+        curve_conflict = False
+        if curve is not None:
+            name, spec = curve
+            for key, other in active.curves.items():
+                if key != name and "sweep" in (spec.mode, other.mode):
+                    raise SettingsError("Use one target edge curve per rigid sweep stage.")
+                if key == name and spec.mode != other.mode:
+                    curve_conflict = True
+        clearing = {name for name, value, _ in inputs if value is None}
+        merge = (isinstance(trailing, _EngStage) and not curve_conflict
+                 and not active.conflicts(scalars, clearing))
+        if not merge:
+            active = _EngStage()
+        laws, curves = dict(active.inputs), dict(active.curves)
+        for name, value, units in inputs:
+            if units not in _UNITS[name]:
+                raise SettingsError(f"Choose {name} units from {', '.join(_UNITS[name])}.")
+            if value is None:
+                laws.pop(name, None)
+            else:
+                laws[name] = _input(name, value, units)
+                if name in ("le_shift", "te_shift"):
+                    curves.pop(name.replace("_shift", "_curve"), None)
+                elif name == "sweep":
+                    curves = {key: spec for key, spec in curves.items() if spec.mode != "sweep"}
+        if curve is not None:
+            name, spec = curve
+            curves[name] = spec
+            laws.pop(name.replace("_curve", "_shift"), None)
+            if spec.mode == "sweep":
+                laws.pop("sweep", None)
+        stage = _EngStage(laws, {**active.scalars, **scalars}, curves)
+        prefix = self._stages[:-1] if merge else self._stages
+        if clearing and not merge and isinstance(trailing, _EngStage):
+            remaining = {name: law for name, law in trailing.inputs.items() if name not in clearing}
+            prefix = (*prefix[:-1], replace(trailing, inputs=remaining))
+        return replace(self, _stages=(*prefix, stage), _sealed=False)
+
+    def _with(self, name: str, value: span_law.LawInput | None, units: str, **scalars) -> Self:
+        if name in ("suction_thickness", "pressure_thickness"):
+            scalars[f"{name}_mode"] = _side_mode(units)
+        return self._update(((name, value, units),), **scalars)
 
     def sweep(self, law: span_law.LawInput, units: str = "m") -> Self:
         """Set downstream sweep in m, mm, local chord fractions, or mprime."""
@@ -377,15 +718,19 @@ class Modifier(YamlMixin):
         return self._with("stagger", law, units)
 
     def recamber(
-        self, le: span_law.LawInput | None = None, te: span_law.LawInput | None = None,
-        units: str = "rad", extent: float = 0.25, *, le_extent: float | None = None,
-        te_extent: float | None = None,
+        self, le: span_law.LawInput | None = _UNSET, te: span_law.LawInput | None = _UNSET,
+        units: str = "rad", extent: float = _UNSET, *, le_extent: float = _UNSET,
+        te_extent: float = _UNSET,
     ) -> Self:
-        """Set LE and TE metal-angle increments and their fractional chord extents."""
-        extents = (extent if le_extent is None else le_extent,
-                   extent if te_extent is None else te_extent)
-        builder = replace(self, _extents=extents)
-        return builder._with("recamber_le", le, units)._with("recamber_te", te, units)
+        """Set specified metal-angle increments and extents, clearing an end with None."""
+        inputs = tuple((f"recamber_{end}", value, units)
+                       for end, value in (("le", le), ("te", te)) if value is not _UNSET)
+        extents = {}
+        for name, value in (("le_extent", le_extent), ("te_extent", te_extent)):
+            value = extent if value is _UNSET or value is None else value
+            if value is not _UNSET:
+                extents[name] = value
+        return self._update(inputs, **extents) if inputs or extents else self
 
     def thicken(self, law: span_law.LawInput) -> Self:
         """Set the fractional thickness increment, where 0.1 adds 10 percent."""
@@ -393,16 +738,16 @@ class Modifier(YamlMixin):
 
     def stacking(self, pivot: Stacking = "centroid") -> Self:
         """Set the stacking pivot to centroid, le, te or a chord fraction."""
-        return replace(self, _pivot=pivot)
+        return self._update(stacking=pivot)
 
     def forward_sweep(
-        self, hub: float | None = None, casing: float | None = None, units: str = "m"
+        self, hub: float | None = _UNSET, casing: float | None = _UNSET, units: str = "m"
     ) -> Self:
         """Set upstream endwall shifts in m or mm with a C² span blend over 30 percent."""
         return self._end_setting("forward_sweep", hub, casing, units)
 
     def dihedral(
-        self, hub: float | None = None, casing: float | None = None, units: str = "deg"
+        self, hub: float | None = _UNSET, casing: float | None = _UNSET, units: str = "deg"
     ) -> Self:
         """Set wall-directed dihedral angle in deg or rad using a C² cubic end blend.
 
@@ -412,23 +757,212 @@ class Modifier(YamlMixin):
         """
         return self._end_setting("dihedral", hub, casing, units)
 
-    def _end_setting(self, name: str, hub: float | None, casing: float | None, units: str) -> Self:
+    def _end_setting(self, name: str, hub, casing, units: str) -> Self:
+        inputs = tuple((f"{name}_{wall}", v, units)
+                       for wall, v in (("hub", hub), ("casing", casing)) if v is not _UNSET)
         if any(v is not None and (not isinstance(v, Real) or not np.isfinite(v))
-               for v in (hub, casing)):
+               for _, v, _ in inputs):
             raise SettingsError(f"Supply finite scalar hub and casing values for {name}.")
         if name == "dihedral" and any(
-            v is not None and abs(_angle(v, units)) >= np.pi / 2 for v in (hub, casing)
+            v is not None and abs(_angle(v, units)) >= np.pi / 2 for _, v, _ in inputs
         ):
             raise SettingsError("Set dihedral angles strictly between -90 and 90 degrees.")
-        return self._with(f"{name}_hub", hub, units)._with(f"{name}_casing", casing, units)
+        return self._update(inputs) if inputs else self
+
+    def le_thickness(self, law: span_law.LawInput, *, extent: float = 0.15) -> Self:
+        """Set a fractional leading-edge thickness increment over the given chord extent.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).le_thickness(0.05)
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self._with("le_thickness", law, "fraction", le_thickness_extent=extent)
+
+    def te_thickness(self, law: span_law.LawInput, *, extent: float = 0.20) -> Self:
+        """Set a fractional trailing-edge thickness increment over the given chord extent.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).te_thickness(0.04, extent=0.22)
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self._with("te_thickness", law, "fraction", te_thickness_extent=extent)
+
+    def te_wedge(self, law: span_law.LawInput, units: str = "rad", *, extent: float = 0.20) -> Self:
+        """Set a trailing-edge wedge increment in rad or deg with fixed cap endpoints.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).te_wedge(0.5, "deg")
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self._with("te_wedge", law, units, te_wedge_extent=extent)
+
+    def camber_bump(
+        self, law: span_law.LawInput, *, center: float = 0.5, width: float = 0.4,
+        units: str = "chord",
+    ) -> Self:
+        """Set a chord-normal bump in chord fractions, mprime, m, or mm.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).camber_bump(0.02, center=0.6, units="mm")
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self._with("camber_bump", law, units, camber_center=center, camber_width=width)
+
+    def thickness_shift(self, law: span_law.LawInput) -> Self:
+        """Redistribute thickness in [-0.20, 0.20], moving its peak aft for positive values.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).thickness_shift(0.02)
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self._with("thickness_shift", law, "fraction")
+
+    def suction_thickness(
+        self, law: span_law.LawInput, *, center: float = 0.5, width: float = 1.0,
+        units: str = "fraction",
+    ) -> Self:
+        """Set a thickness increment on the suction side, in fraction, chord, mprime, m or mm.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).suction_thickness(0.025, units="mm")
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self.side_thickness("suction", law, center=center, width=width, units=units)
+
+    def pressure_thickness(
+        self, law: span_law.LawInput, *, center: float = 0.5, width: float = 1.0,
+        units: str = "fraction",
+    ) -> Self:
+        """Set a thickness increment on the pressure side, in fraction, chord, mprime, m or mm.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).pressure_thickness(0.025, width=0.5, units="mm")
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self.side_thickness("pressure", law, center=center, width=width, units=units)
+
+    def side_thickness(
+        self, side: Literal["suction", "pressure"], law: span_law.LawInput, *,
+        center: float = 0.5, width: float = 1.0, units: str = "fraction",
+    ) -> Self:
+        """Set a single-side thickness increment with a fractional chord window.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).side_thickness("pressure", 0.02, center=0.4)
+        Modifier(row=0, laws=1, operations=0)
+        """
+        if side not in SIDES:
+            raise SettingsError("Choose side 'suction' or 'pressure' for side_thickness.")
+        return self._with(f"{side}_thickness", law, units,
+                          **{f"{side}_center": center, f"{side}_width": width})
+
+    def le_sweep(
+        self, law: span_law.LawInput, units: str = "m", *, preserve_stagger: bool = False,
+    ) -> Self:
+        """Set a leading-edge shift in m, mm, chord fractions or mprime.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).le_sweep(0.15, "mm", preserve_stagger=True)
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self._with("le_shift", law, units, edge_preserve_stagger=preserve_stagger)
+
+    def te_sweep(
+        self, law: span_law.LawInput, units: str = "m", *, preserve_stagger: bool = False,
+    ) -> Self:
+        """Set a trailing-edge shift in m, mm, chord fractions or mprime.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).te_sweep(-0.15, "mm")
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self._with("te_shift", law, units, edge_preserve_stagger=preserve_stagger)
+
+    def le_curve(
+        self, points: ArrayLike, units: str = "m", *, mode: str = "stretch",
+        preserve_stagger: bool = False,
+    ) -> Self:
+        """Target the meridional LE from monotone hub-to-casing (z, r) points in m or mm.
+
+        Axial offsets from the current edge are interpolated linearly in
+        trimmed span. Stretch blends the edge offset over the chord and sweep
+        translates the full section.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> machine = load("rotor37")
+        >>> _, leading, _ = row_edges(machine.rows[0], np.linspace(0, 1, 3))
+        >>> modify(machine).le_curve(leading)
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self._edge_curve("le_curve", points, units, mode, preserve_stagger)
+
+    def te_curve(
+        self, points: ArrayLike, units: str = "m", *, mode: str = "stretch",
+        preserve_stagger: bool = False,
+    ) -> Self:
+        """Target the downstream meridional envelope of the trailing edge.
+
+        Use monotone trimmed hub-to-casing (z, r) points in m or mm. Axial
+        offsets from the current edge are linear between span stations.
+        Stretch blends the edge offset over the chord and sweep translates the
+        full section.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> machine = load("rotor37")
+        >>> _, _, trailing = row_edges(machine.rows[0], np.linspace(0, 1, 3), te_midline=False)
+        >>> modify(machine).te_curve(trailing, mode="sweep")
+        Modifier(row=0, laws=1, operations=0)
+        """
+        return self._edge_curve("te_curve", points, units, mode, preserve_stagger)
+
+    def _edge_curve(self, name, points, units, mode, preserve_stagger):
+        curve = _Curve.from_points(points, units, mode, preserve_stagger)
+        scalars = {"edge_preserve_stagger": preserve_stagger} if mode == "stretch" else {}
+        return self._update(curve=(name, curve), **scalars)
+
+    def stage(self) -> Self:
+        """Seal the active stage so the next engineering control starts a new one.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> builder = modify(load("rotor37")).le_thickness(0.04).stage().te_thickness(0.03)
+        >>> len(builder.to_dict()["stages"])
+        2
+        """
+        return replace(self, _sealed=True)
 
     def bumps(self, *args, **kwargs) -> Self:
         """Append a local bump operation, forwarding BumpModifier arguments."""
-        return replace(self, _operations=(*self._operations, _Spec("bumps", args, kwargs)))
+        return self.append(_Spec("bumps", args, kwargs))
 
     def ffd(self, *args, **kwargs) -> Self:
         """Append a stream-aligned FFD operation, forwarding FFDModifier arguments."""
-        return replace(self, _operations=(*self._operations, _Spec("ffd", args, kwargs)))
+        return self.append(_Spec("ffd", args, kwargs))
 
     def append(self, modifier: BladeModifier | Mapping) -> Self:
         """Append a blade operation or its replayable modifier record."""
@@ -436,16 +970,26 @@ class Modifier(YamlMixin):
             modifier = _operation_from_record(modifier)
         if not isinstance(modifier, _Spec) and not callable(getattr(modifier, "apply", None)):
             raise SettingsError("Append a modifier with apply(machine, row=...).")
-        return replace(self, _operations=(*self._operations, modifier))
+        return replace(self, _stages=(*self._stages, modifier), _sealed=False)
 
-    def _engineering(self) -> Modification:
-        row = self.machine.rows[self.row]
+    def _engineering(
+        self, machine: Machine | None = None, stage: _EngStage | None = None, *,
+        with_tangent: bool = False,
+    ):
+        machine = self.machine if machine is None else machine
+        stage = self._last_engineering if stage is None else stage
+        row = machine.rows[self.row]
 
         @cache
         def metric(eta):
-            return _section_metric(row, eta, self._pivot)
+            return _section_metric(row, eta, stage.setting("stacking"))
 
-        ends = {name: value for name, value in self._inputs.items()
+        @cache
+        def point_basis(name):
+            stations = stage.inputs[name].law._breaks()
+            return CubicSpline(stations, np.eye(len(stations)))
+
+        ends = {name: value for name, value in stage.inputs.items()
                 if name.startswith(("forward_sweep_", "dihedral_"))}
 
         @cache
@@ -472,8 +1016,19 @@ class Modifier(YamlMixin):
                 ))
             return tuple(result)
 
+        def dimensional(name, units):
+            return units in ("m", "mm", "chord", "mprime") and (
+                units != "mprime" or name == "camber_bump"
+            )
+
+        def dimensional_scale(name, units, local):
+            if name == "camber_bump":
+                chord = {"mprime": local.mprime_chord, "chord": 1}.get(units, local.chord_m)
+                return 1 / chord
+            return local.mprime_chord if units == "chord" else 1 / local.radius
+
         def convert(name: str, span: NDArray) -> NDArray:
-            setting = self._inputs.get(name)
+            setting = stage.inputs.get(name)
             values = np.zeros_like(span, dtype=float)
             if setting is not None:
                 units = setting.units
@@ -482,18 +1037,19 @@ class Modifier(YamlMixin):
                     values = _angle(values, units)
                 elif units == "pitch":
                     values = values * (2 * np.pi / row.blade_count)
-                elif units in ("m", "mm", "chord"):
+                elif dimensional(name, units):
                     converted = []
                     for eta, value in zip(span.flat, _length(values, units).flat, strict=True):
                         if value == 0:
                             converted.append(0.0)
                             continue
                         local = metric(float(eta))
-                        if name == "sweep":
-                            converted.append(local.sweep(value * local.chord_m if units == "chord"
-                                                         else value))
+                        if name in ("sweep", "le_shift", "te_shift"):
+                            edge = {"le_shift": 0, "te_shift": 1}.get(name)
+                            dm = value * local.chord_m if units == "chord" else value
+                            converted.append(local.sweep(dm, edge))
                         else:
-                            converted.append(value / local.radius)
+                            converted.append(value * dimensional_scale(name, units, local))
                     values = np.asarray(converted).reshape(span.shape)
             if ends and name in ("sweep", "lean"):
                 component = 0 if name == "sweep" else 1
@@ -502,25 +1058,99 @@ class Modifier(YamlMixin):
             return values
 
         settings = {}
-        for name in ("sweep", "lean", "stagger", "recamber_le", "recamber_te", "thickness_scale"):
-            current = self._inputs.get(name)
+        for name in _LAWS:
+            current = stage.inputs.get(name)
             blended = ends and name in ("sweep", "lean")
             if current is None and not blended:
                 continue
             breaks = current.breaks() if current is not None else np.array([])
             if blended:
                 breaks = np.r_[breaks, _END_EXTENT, 1 - _END_EXTENT]
-            if (not blended and isinstance(current.law, SpanLaw)
-                    and current.units in ("mprime", "rad", "fraction")
-                    and not np.iscomplexobj(current.law.values)):
-                settings[name] = current.law
+            units = current.units if current is not None else None
+            if not blended and isinstance(current.law, SpanLaw) and (
+                not any(current.law.values) or units in ("rad", "fraction")
+                or (units == "deg" and name == "te_wedge")
+                or (units == "mprime" and name != "camber_bump")
+                or (units == "chord" and name == "camber_bump")
+            ):
+                settings[name] = (replace(current.law, values=_angle(current.law.values, units))
+                                  if units == "deg" else current.law)
             else:
                 settings[name] = _KernelLaw(lambda span, key=name: convert(key, span), breaks)
-        return Modification(**settings, stacking=self._pivot,
-                            le_extent=self._extents[0], te_extent=self._extents[1])
+        for end, key in enumerate(_EDGE_CURVES):
+            if key in stage.curves:
+                curve = stage.curves[key]
+                name = "sweep" if curve.mode == "sweep" else ("le_shift", "te_shift")[end]
+                settings[name] = curve.law(row, end)
+        operation = Modification(**settings, **stage.scalars)
+        if not with_tangent:
+            return operation
+
+        def tangent(name, eta, response, eta_p, incoming):
+            law, units = stage.inputs[name].law, stage.inputs[name].units
+            value = float(law(eta))
+            dp = law.derivative(eta) * eta_p
+            if response is not None:
+                basis = (law_basis(law, eta) if type(law) is SpanLaw
+                         else point_basis(name)(np.clip(eta, *law._breaks()[[0, -1]])))
+                dp += basis @ response
+            if units == "deg":
+                return _angle(dp, units)
+            if units == "pitch":
+                return dp * (2 * np.pi / row.blade_count)
+            if not dimensional(name, units):
+                return dp
+            dp, value = _length(dp, units), _length(value, units)
+            moving = value != 0 and np.any(incoming)
+            if moving:
+                local, velocity = _section_metric(
+                    row, eta, stage.setting("stacking"), incoming, eta_p
+                )
+            else:
+                local = metric(eta)
+            if name in ("sweep", "le_shift", "te_shift"):
+                edge = {"le_shift": 0, "te_shift": 1}.get(name)
+                dm = value
+                if units == "chord":
+                    dm *= local.chord_m
+                    dp *= local.chord_m
+                    if moving:
+                        dp += value * velocity.chord_m
+                z, _, radius = local.sweep_endpoint(dm, edge)
+                return velocity.sweep(z, radius, edge, dp) if moving else dp / radius
+            scale = dimensional_scale(name, units, local)
+            if moving:
+                chord_p = np.diff(velocity.edge_q_p, axis=0)[0]
+                if name == "camber_bump":
+                    scale_p = {"m": velocity.chord_m, "mm": velocity.chord_m,
+                               "mprime": chord_p, "chord": 0}[units] * -scale**2
+                else:
+                    scale_p = chord_p if units == "chord" else -velocity.radius * scale**2
+                return scale * dp + value * scale_p
+            return scale * dp
+
+        return operation, tangent
+
+    def design_vector(
+        self, *, bounds: Mapping[str, _Bound] | None = None, stations: int | None = None,
+    ) -> DesignVector:
+        """Expose the current ordered builder's controls as a normalized design vector.
+
+        Examples
+        --------
+        >>> from paraturbo.cases import load
+        >>> modify(load("rotor37")).lean(0.01).design_vector().names
+        ('lean[0]',)
+        """
+        from paraturbo.design.vector import DesignVector
+
+        return DesignVector.from_modifier(self, bounds=bounds, stations=stations)
 
     def build(self, check: bool = True, *, limits: CheckLimits | Mapping | None = None) -> Machine:
         """Apply the operations and optionally check the result with the supplied limits.
+
+        Compile physical units and edge targets against the geometry entering
+        each stage, after the preceding group has updated the trimmed walls.
 
         Examples
         --------
@@ -530,42 +1160,71 @@ class Modifier(YamlMixin):
         """
         if type(check) is not bool:
             raise SettingsError("Set check=True or check=False.")
-        operations = (self._engineering(), *self._operations) if self._inputs else self._operations
-        machine = CompositeModifier(operations).apply(self.machine, row=self.row)
+        machine = self.machine
+        pending = []
+        for entry in self._stages:
+            if isinstance(entry, _EngStage):
+                if pending:
+                    machine = CompositeModifier(tuple(pending)).apply(machine, row=self.row)
+                    pending.clear()
+                if entry.inputs or entry.curves:
+                    pending.append(self._engineering(machine, entry))
+            else:
+                pending.append(entry)
+        machine = CompositeModifier(tuple(pending)).apply(machine, row=self.row)
         return _checked(machine, self.row, check, limits=limits)
 
     def to_dict(self) -> dict:
         """Return a versioned replay recipe with a self-contained baseline snapshot."""
-        return _plain({
+        data = {
             "paraturbo": 1, "kind": "engineering", "baseline": self.machine.to_dict(),
-            "row": self.row, "stacking": self._pivot, "le_extent": self._extents[0],
-            "te_extent": self._extents[1], "laws": {
-                name: {"units": value.units, "law": span_law._to_record(value.law)}
-                for name, value in self._inputs.items()
-            },
-            "operations": list(map(_operation_record, self._operations)),
-        })
+            "row": self.row,
+        }
+        if not self._engineering_stages or (
+            len(self._engineering_stages) == 1 and isinstance(self._stages[0], _EngStage)
+        ):
+            data.update(self._last_engineering.to_record(),
+                        operations=list(map(_operation_record, self._operations)))
+        else:
+            data["stages"] = [
+                {"kind": "engineering", **entry.to_record()} if isinstance(entry, _EngStage)
+                else _operation_record(entry) for entry in self._stages
+            ]
+        return _plain(data)
 
     @classmethod
     def from_dict(cls, data: Mapping, *, base_dir: str | Path | None = None) -> Self:
         """Restore a builder from a versioned engineering recipe mapping."""
-        from paraturbo.recipes import _baseline, _recipe_kind
+        from paraturbo.recipes import _baseline, _recipe_kind, _validate_recipe_keys
 
-        if _recipe_kind(data) not in ("engineering", "modify"):
+        kind = _recipe_kind(data)
+        if kind not in ("engineering", "modify"):
             raise SettingsError("Supply an engineering or modify recipe for Modifier.from_dict.")
+        _validate_recipe_keys(data, kind)
         try:
-            builder = cls(_baseline(data, base_dir), data.get("row", 0),
-                          _pivot=data.get("stacking", "centroid"),
-                          _extents=(data.get("le_extent", 0.25), data.get("te_extent", 0.25)))
-            laws, operations = data.get("laws", {}), data.get("operations", ())
-            if not isinstance(laws, Mapping) or not isinstance(operations, (tuple, list)):
-                raise SettingsError("Supply mapping 'laws' and sequence 'operations'.")
-            for name, record in laws.items():
-                if name not in _UNITS:
-                    raise SettingsError(f"Use a supported engineering law in place of {name!r}.")
-                value = span_law._from_record(record["law"])
-                builder = builder._with(name, value, record["units"])
-            return replace(builder, _operations=tuple(map(_operation_from_record, operations)))
+            if "settings" in data:
+                raise SettingsError("Supply fluent laws or stages for Modifier.from_dict.")
+            if "stages" in data:
+                if data.keys() & (_STAGE_KEYS | {"operations"}):
+                    raise SettingsError("Choose ordered stages or top-level laws and operations.")
+                records = data["stages"]
+                if not isinstance(records, (tuple, list)):
+                    raise SettingsError("Supply a sequence of engineering stages and operations.")
+                stages = tuple(
+                    _EngStage.from_record({k: v for k, v in record.items() if k != "kind"})
+                    if isinstance(record, Mapping) and record.get("kind") == "engineering"
+                    and "settings" not in record else _operation_from_record(record)
+                    for record in records
+                )
+            else:
+                operations = data.get("operations", ())
+                if not isinstance(operations, (tuple, list)):
+                    raise SettingsError("Supply an ordered sequence of operations.")
+                scalars = {key: data[key] for key in data.keys() & _STAGE_KEYS}
+                stage = _EngStage.from_record(scalars)
+                leading = (stage,) if stage.inputs or stage.curves or stage.scalars else ()
+                stages = (*leading, *map(_operation_from_record, operations))
+            return cls(_baseline(data, base_dir), data.get("row", 0), stages)
         except ParaTurboError:
             raise
         except (TypeError, ValueError, KeyError) as exc:
