@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 import paraturbo as pt
-from paraturbo.export.su2_bfm import VARIABLES, _edge_filled, table_columns
+from paraturbo.export.su2_bfm import VARIABLES, table_columns
+from paraturbo.fields import reconstruct_edge_normals
 
 
 def _parse(path):
@@ -115,20 +116,14 @@ def test_inventory_entry_and_overwrite(table, tmp_path):
     print(f"SU2_BFM SHA-256 before {entry['sha256']}, after {updated['sha256']}")
 
 
-def test_undefined_edge_normals_are_filled_without_mutating_the_field():
-    normal = np.arange(24, dtype=float).reshape(2, 4, 3)
-    normal[0, 0, 1] = np.nan
-    normal[1, -1] = np.nan
-    original = normal.copy()
-    filled = _edge_filled(normal)
-    np.testing.assert_array_equal(filled[0, 0], normal[0, 1])
-    np.testing.assert_array_equal(filled[1, -1], normal[1, -2])
-    assert np.isfinite(filled).all()
-    np.testing.assert_array_equal(normal, original)
-    with pytest.raises(pt.ExportError, match="away from"):
-        _edge_filled(np.full_like(normal, np.nan))
-    with pytest.raises(pt.ExportError, match="finite normal"):
-        _edge_filled(np.full((2, 2, 3), np.nan))
+def test_table_uses_shared_edge_reconstruction_without_mutation(rotor67_fields):
+    fields = rotor67_fields
+    original = fields.normal.copy()
+    filled = table_columns(fields)[..., 2:5]
+    np.testing.assert_array_equal(filled, reconstruct_edge_normals(fields))
+    np.testing.assert_allclose(np.linalg.norm(filled, axis=-1), 1, atol=1e-12, rtol=0)
+    assert np.any(filled[:, 0] != original[:, 1])
+    np.testing.assert_array_equal(fields.normal, original)
 
 
 @pytest.mark.parametrize("kind, message", [

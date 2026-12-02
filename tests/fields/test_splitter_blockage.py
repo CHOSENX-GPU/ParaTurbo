@@ -9,7 +9,7 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 import paraturbo as pt
-from paraturbo.fields import combine_blockage
+from paraturbo.fields import combine_blockage, family_blade_fields
 from paraturbo.fields.forward import forward
 from paraturbo.geometry import BladeFamily, Machine, Wall
 from paraturbo.geometry.model import prepare_row
@@ -63,6 +63,43 @@ def _machine(count=None, *, cut=False, suction_te=None, split_edges=SPLITTER_EDG
             )
         ]
     return Machine("example", walls, (prepare_row(description, walls),))
+
+
+def test_composite_width_uses_secondary_physical_radius_and_does_not_leak():
+    machine = _machine(9)
+    row, = machine.rows
+    family, = row.splitters
+    sides = _sides(SPLITTER_EDGES, SPLITTER_WIDTH)
+    for side in sides.values():
+        for xyz in side:
+            r = np.hypot(xyz[:, 0], xyz[:, 1])
+            theta = np.arctan2(xyz[:, 1], xyz[:, 0]) * (1 + 10 * (r - .30))
+            xyz[:, 0], xyz[:, 1] = r * np.cos(theta), r * np.sin(theta)
+    shroud = Wall([[-.03, .49], [.13, .49]])
+    family = replace(
+        family, surface=pt.geometry.BladeSurface(**sides), walls={**family.walls, "shroud": shroud},
+    )
+    machine = replace(machine, rows=(replace(row, splitters=(family,)),))
+    chart = pt.blade_fields(machine, span_nodes=9, chord_nodes=33)
+    width = chart.family_widths_rad[1]
+    lo, hi = SPLITTER_EDGES
+    off_metal = (chart.r > .49) | (chart.z < lo) | (chart.z > hi)
+    assert_array_equal(width[off_metal], 0.0)
+    expected = _strip_width(chart.z, SPLITTER_EDGES, SPLITTER_WIDTH) * (1 + 10 * (chart.r - .30))
+    width_error = np.max(abs(width[~off_metal] - expected[~off_metal]))
+    assert width_error < 2e-9
+
+    donors = family_blade_fields(machine, span_nodes=9, chord_nodes=33)
+    mesh = pt.grid.s2m(machine, axial_nodes=67, span_nodes=21)
+    composite = pt.fields.sample_on_mesh(machine, chart, mesh)
+    separate = pt.fields.sample_on_mesh(machine, donors, mesh)
+    main_machine = replace(machine, rows=(replace(row, splitters=()),))
+    main = pt.fields.sample_on_mesh(main_machine, donors[0], mesh)
+    off_metal = (mesh.r > .49) | (mesh.z < lo) | (mesh.z > hi)
+    assert_array_equal(composite.blockage_factor, separate.blockage_factor)
+    delta = np.max(abs(composite.blockage_factor[off_metal] - main.blockage_factor[off_metal]))
+    assert delta <= np.finfo(float).eps
+    print(f"Independent splitter tip: width error {width_error:g} rad, off-support delta b {delta:g}")
 
 
 def _write_blade(path, sides, *, reverse=False, open_section=False):

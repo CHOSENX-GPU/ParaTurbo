@@ -12,6 +12,7 @@ from paraturbo.errors import GeometryError, SettingsError
 from paraturbo.geometry._cuts import _CutCap, row_edges, section_edges, sections
 from paraturbo.geometry.fit import TrailingEdge
 from paraturbo.geometry.model import BladeFamily, BladeRow
+from paraturbo.geometry.validation import _THICKNESS_TOL_RAD, _side_crossings
 
 __all__ = [
     "Field",
@@ -181,50 +182,122 @@ def _cap_indices(cap: _CutCap, z: np.ndarray) -> np.ndarray:
 
 
 def _family_angular_width(
-    family: BladeFamily, z: np.ndarray, eta: np.ndarray
+    family: BladeFamily, z: np.ndarray, r: np.ndarray, *, shared_eta: np.ndarray | None = None,
 ) -> tuple[np.ndarray, float]:
-    """Measure one splitter's angular width and radial/axial cut residual in metres."""
+    """Measure angular width at physical nodes, with zero width off the family."""
     width = np.zeros_like(z)
-    max_residual = 0.0
+    hub, shroud = family.hub.points, family.shroud.points
+    lo, hi = max(hub[0, 0], shroud[0, 0]), min(hub[-1, 0], shroud[-1, 0])
+    low, high = np.interp(z, *hub.T), np.interp(z, *shroud.T)
+    # Radius interpolation can round by an ulp at the shared wall. The exact
+    # family chart span is available in that case.
+    if shared_eta is None:
+        support = (r >= low) & (r <= high)
+        eta = np.divide(r - low, high - low, out=np.zeros_like(r), where=high > low)
+    else:
+        support = np.ones(z.shape, dtype=bool)
+        eta = np.broadcast_to(shared_eta[:, None], z.shape)
+    support &= (z >= lo) & (z <= hi) & (high > low)
+    indices = np.flatnonzero(support)
+    if not indices.size:
+        return width, 0.0
+    stations, labels = np.unique(eta[support], return_inverse=True)
+    order = np.argsort(labels, kind="stable")
+    groups = np.split(indices[order], np.cumsum(np.bincount(labels))[:-1])
     lift = _angle_lift(family)
-    for k, cuts in enumerate(sections(family, eta)):
-        le, te = section_edges(cuts)
-        inside = (z[k] > le[2]) & (z[k] < te[2])
-        cap = _CutCap(cuts, eta[k]) if family.te_type == "cut" else None
-        if cap is not None and cap.flat:
-            cap_z = max(cap.z)
-            tolerance = 32 * np.finfo(float).eps * max(abs(cap_z), te[2] - le[2])
-            on_cap = abs(z[k] - cap_z) <= tolerance
-            angles = lift(cap.angle + np.array([0.0, cap.delta]))
-            width[k, on_cap] = abs(angles[1] - angles[0])
-            inside &= ~on_cap
-        targets = z[k, inside]
-        if not targets.size:
-            continue
-        radii = family.radius(targets, eta[k])
-        roots = [[] for _ in targets]
-        for cut in cuts:
-            for js, u, s in cut.intersections(targets):
-                p = family.surface.evaluate(cut.side, s, u)
-                theta = np.arctan2(p[:, 1], p[:, 0])
-                residual = np.hypot(p[:, 2] - targets[js], np.hypot(p[:, 0], p[:, 1]) - radii[js])
-                max_residual = max(max_residual, float(np.max(residual)))
-                for j, angle in zip(js, lift(theta), strict=True):
-                    roots[j].append(angle)
-        if cap is not None and not cap.flat:
-            js = _cap_indices(cap, targets)
-            angles, _ = cap.root(targets[js])
-            for j, angle in zip(js, lift(angles), strict=True):
-                roots[j].append(angle)
-        if any(len(pair) != 2 for pair in roots):
-            j = next(j for j, pair in enumerate(roots) if len(pair) != 2)
-            raise GeometryError(
-                f"{family.name}: expected two metal intersections at span {eta[k]:g}, "
-                f"z={targets[j]:.9g} m, found {len(roots[j])}. Check the splitter section."
+    max_residual = 0.0
+    signed = np.full_like(z, np.nan)
+    pinch = np.zeros_like(support)
+    for start in range(0, len(stations), 64):
+        stop = start + 64
+        for span, cuts, nodes in zip(
+            stations[start:stop], sections(family, stations[start:stop]), groups[start:stop],
+            strict=True,
+        ):
+            values, side_delta, pinched, residual = _width_on_cut(
+                family, cuts, span, z.flat[nodes], r.flat[nodes], lift,
             )
-        angles = np.asarray(roots)
-        width[k, inside] = abs(angles[:, 1] - angles[:, 0])
+            width.flat[nodes] = values
+            signed.flat[nodes] = side_delta
+            pinch.flat[nodes] = pinched
+            max_residual = max(max_residual, residual)
+    crossing = _side_crossings(signed)
+    if np.any(pinch | crossing):
+        k, j = np.argwhere(pinch | crossing)[0]
+        kind = "interior zero-thickness pinch" if pinch[k, j] else "pressure/suction crossing"
+        raise GeometryError(
+            f"{family.name}: {kind} at eta={eta[k, j]:.9g}, "
+            f"(z, r)=({z[k, j]:.9g}, {r[k, j]:.9g}) m. Repair the two metal sides."
+        )
     return width, max_residual
+
+
+def _width_on_cut(family, cuts, eta, z, r, lift):
+    width = np.zeros_like(z)
+    signed = np.full_like(z, np.nan)
+    max_residual = 0.0
+    le, te = section_edges(cuts)
+    tolerance = 32 * np.finfo(float).eps * max(abs(le[2]), abs(te[2]), te[2] - le[2])
+    edge_distance = np.minimum(z - le[2], te[2] - z)
+    inside = edge_distance > tolerance
+    cap = _CutCap(cuts, eta) if family.te_type == "cut" else None
+    if cap is not None and cap.flat:
+        cap_z = max(cap.z)
+        on_cap = abs(z - cap_z) <= tolerance
+        angles = lift(cap.angle + np.array([0.0, cap.delta]))
+        width[on_cap] = abs(angles[1] - angles[0])
+        inside &= ~on_cap
+    targets, radii = z[inside], r[inside]
+    if not targets.size:
+        return width, signed, inside, max_residual
+    roots = [[] for _ in targets]
+    for cut in cuts:
+        for js, u, s in cut.intersections(targets):
+            p = family.surface.evaluate(cut.side, s, u)
+            theta = np.arctan2(p[:, 1], p[:, 0])
+            residual = np.hypot(p[:, 2] - targets[js], np.hypot(p[:, 0], p[:, 1]) - radii[js])
+            max_residual = max(max_residual, float(np.max(residual)))
+            for j, angle in zip(js, lift(theta), strict=True):
+                roots[j].append((angle, cut.side))
+    if cap is not None and not cap.flat:
+        js = _cap_indices(cap, targets)
+        angles, _ = cap.root(targets[js])
+        for j, angle in zip(js, lift(angles), strict=True):
+            roots[j].append((angle, "cap"))
+    if any(len(pair) != 2 for pair in roots):
+        j = next(j for j, pair in enumerate(roots) if len(pair) != 2)
+        raise GeometryError(
+            f"{family.name}: expected two metal intersections at span {eta:g}, "
+            f"z={targets[j]:.9g} m, found {len(roots[j])}. Check the secondary family section."
+        )
+    for idx, (a, b) in zip(np.flatnonzero(inside), roots, strict=True):
+        width[idx] = abs(b[0] - a[0])
+        signed[idx] = _side_delta(a[0], a[1], b[0], b[1])
+    # Independently fitted coincident edges can differ by a few ulps. The cut
+    # solver resolves positions only to its geometric tolerance at such joins.
+    pinched = (edge_distance > 2e-13) & inside & (width <= _THICKNESS_TOL_RAD)
+    return width, signed, pinched, max_residual
+
+
+def _side_delta(a, side_a, b, side_b):
+    if side_a == "pressure" and side_b == "suction":
+        return b - a
+    if side_a == "suction" and side_b == "pressure":
+        return a - b
+    # A rounded edge can intersect the same side twice. A cut cap is a third patch.
+    return np.nan
+
+
+def _check_thickness(z, r, eta, chi, width, signed, name):
+    pinch = width <= _THICKNESS_TOL_RAD
+    crossing = _side_crossings(signed)
+    if np.any(pinch | crossing):
+        k, j = np.argwhere(pinch | crossing)[0]
+        problem = "interior zero-thickness pinch" if pinch[k, j] else "pressure/suction crossing"
+        raise GeometryError(
+            f"{name}: {problem} at eta={eta[k]:.9g}, chord={chi[j]:.9g}, "
+            f"(z, r)=({z[k, j]:.9g}, {r[k, j]:.9g}) m. Repair the two metal sides."
+        )
 
 
 def forward(row: BladeRow, eta: ArrayLike, chi: ArrayLike) -> tuple[Field, float]:
@@ -248,6 +321,7 @@ def forward(row: BladeRow, eta: ArrayLike, chi: ArrayLike) -> tuple[Field, float
     shape = len(eta), len(chi)
     z, r, low, high = (np.empty(shape) for _ in range(4))
     g = np.full(shape + (2,), np.nan)
+    signed = np.full(shape, np.nan)
     defects = []
     max_residual = 0.0
     lift = _angle_lift(row)
@@ -255,6 +329,8 @@ def forward(row: BladeRow, eta: ArrayLike, chi: ArrayLike) -> tuple[Field, float
     ends = np.empty((len(eta), 2, 3)) if row.te_type == "cut" else None
     for k, cuts in enumerate(sections(row, eta)):
         le, te = section_edges(cuts)
+        if te[2] <= le[2]:
+            raise GeometryError(f"{row.name}: TE must be downstream of LE at eta={eta[k]:g}.")
         z[k] = le[2] + chi * (te[2] - le[2])
         r[k] = row.radius(z[k], eta[k])
         for j, p in [(0, le), (-1, te)]:
@@ -268,7 +344,7 @@ def forward(row: BladeRow, eta: ArrayLike, chi: ArrayLike) -> tuple[Field, float
                 )
                 max_residual = max(max_residual, float(max(residual)))
                 for j, angle, derivative in zip(js, lift(theta), grad, strict=True):
-                    roots[j].append((angle, derivative))
+                    roots[j].append((angle, derivative, c.side))
         if ends is not None:
             cap = _CutCap(cuts, eta[k])
             ends[k] = cap.ends
@@ -276,7 +352,7 @@ def forward(row: BladeRow, eta: ArrayLike, chi: ArrayLike) -> tuple[Field, float
                 js = _cap_indices(cap, z[k, 1:-1])
                 angle, grad = cap.root(z[k, js + 1])
                 for j, a, derivative in zip(js, lift(angle), grad, strict=True):
-                    roots[j].append((a, derivative))
+                    roots[j].append((a, derivative, "cap"))
             # At a flat TE both side limits exist. At the downstream corner of
             # an oblique cap the side and the cap share a point but have distinct slopes.
             if abs(te[2] - max(cap.z)) <= 32 * np.finfo(float).eps * max(abs(te[2]), np.ptp(z[k])):
@@ -301,16 +377,24 @@ def forward(row: BladeRow, eta: ArrayLike, chi: ArrayLike) -> tuple[Field, float
             lower, upper = sorted(pair, key=lambda item: item[0])
             low[k, j], high[k, j] = lower[0], upper[0]
             g[k, j] = 0.5 * (lower[1] + upper[1])
+            signed[k, j] = _side_delta(lower[0], lower[2], upper[0], upper[2])
     if defects:
         raise GeometryError(
             f"{row.name}: {len(defects)} ambiguous nodes (k,j,roots,z,r): {defects[:12]}"
         )
     main_width = high - low
+    _check_thickness(
+        z[:, 1:-1], r[:, 1:-1], eta, chi[1:-1], main_width[:, 1:-1], signed[:, 1:-1],
+        f"{row.name}/{row.blade_family}",
+    )
     family_counts = (row.blade_count, *(family.blade_count for family in row.splitters))
     family_widths = (main_width,)
     if row.splitters:
         split_widths, residuals = zip(
-            *(_family_angular_width(family, z, eta) for family in row.splitters), strict=True
+            *(_family_angular_width(
+                family, z, r, shared_eta=eta if family.hub is row.hub and
+                family.shroud is row.shroud else None,
+            ) for family in row.splitters), strict=True
         )
         family_widths += split_widths
         max_residual = max(max_residual, *residuals)
@@ -352,6 +436,8 @@ def forward_from_sections(z, r, eta, chi, side_a_xyz, side_b_xyz, count, *, te_t
         angle = np.unwrap(np.unwrap(np.arctan2(xyz[..., 1], xyz[..., 0]), axis=1), axis=0)
         angles.append(angle)
     delta = np.angle(np.exp(1j * (angles[1] - angles[0])))
+    interior = delta[:, 1:-1]
+    _check_thickness(z[:, 1:-1], r[:, 1:-1], eta, chi[1:-1], abs(interior), interior, "Metal")
     b = 1 - count * abs(delta) / (2 * np.pi)
     mid = angles[0] + delta / 2
     n = normal_from_gradient(r, chart_gradient(z, r, mid, eta, chi))

@@ -664,10 +664,12 @@ def test_truncated_surface_pod_project_and_bounds_use_fe_metric(small_annulus, m
         point = _xyz(machine).ravel()
         delta = point - basis.origin
         expected = np.sum(mode * (weight @ (fe.average @ delta.reshape(-1, 3))))
-        coefficients.append(expected)
+        projected = basis.project(point)
+        coefficients.append(projected.item())
         euclidean.append((np.linalg.pinv(basis.basis) @ delta).item())
-        assert_allclose(basis.project(point), [expected], rtol=1e-12, atol=0)
-        assert_allclose(restored.project(point), [expected], rtol=1e-12, atol=0)
+        # Applying the FE operator to the point instead of the mode rounds by up to 8.3e-17.
+        assert_allclose(projected, [expected], rtol=5e-12 if metric == "sobolev" else 1e-12, atol=0)
+        assert_array_equal(restored.project(point), projected)
     assert not np.allclose(coefficients, euclidean, rtol=1e-5, atol=0)
     assert_allclose(reduced.bounds, [[min(0, *coefficients), max(0, *coefficients)]],
                     rtol=1e-12, atol=0)

@@ -4,6 +4,7 @@
 import numpy as np
 from numpy.typing import NDArray
 from scipy.interpolate import CubicSpline, PPoly
+from scipy.optimize import brentq
 
 from paraturbo.errors import GeometryError
 from paraturbo.fields.forward import Field
@@ -41,6 +42,19 @@ def _normal_hits(curve: CubicSpline, m: float, theta: float, slope: float) -> tu
     coefficients[-1] += curve.x[:-1] - m
     roots = PPoly.construct_fast(coefficients, curve.x).roots(extrapolate=False)
     roots = roots[np.isfinite(roots)]
+    if not roots.size:
+        # A nearly axial camber can make the intersection polynomial almost linear.
+        # Its cubic formula can lose the root near a knot, even for a sign change.
+        def residual(u):
+            return (u - m) + slope * (curve(u) - theta)
+
+        knots = curve.x
+        values = residual(knots)
+        brackets = np.flatnonzero(((values[:-1] < 0) & (values[1:] > 0))
+                                  | ((values[:-1] > 0) & (values[1:] < 0)))
+        roots = np.r_[knots[values == 0], [
+            brentq(residual, knots[i], knots[i + 1], xtol=np.nextafter(0., 1.)) for i in brackets
+        ]]
     distance = (curve(roots) - theta - slope * (roots - m)) / np.hypot(1.0, slope)
     return distance, roots
 

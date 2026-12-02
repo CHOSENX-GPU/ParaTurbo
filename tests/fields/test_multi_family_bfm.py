@@ -83,7 +83,29 @@ def test_splitter_combines_unequal_family_counts(rotor67_machine):
         sample_on_mesh(machine, (charts[0], replace(charts[1], edge_signature=None)), mesh)
 
 
-@pytest.mark.parametrize("axial_overlap", [0.05, -0.08])
+def test_main_splitter_and_tandem_superpose_in_common_mesh(rotor67_machine):
+    tandem = split_to_tandem(rotor67_machine, axial_overlap=.12)
+    machine = add_splitter(
+        tandem, chord_ratio=.65, le_offset_fraction=.3, pitch_position=.25, blade_count=11,
+    )
+    assert tuple((f.name, f.blade_count) for f in machine.rows[0].blade_families) == (
+        ("main", 22), ("aft", 22), ("splitter", 11),
+    )
+    mesh = s2m(machine, axial_nodes=101, span_nodes=21)
+    charts = family_blade_fields(machine, **CHART)
+    isolated = _isolated_samples(machine, charts, mesh)
+    support = np.stack([family.blade_present for family in isolated])
+    loss = 1 - np.stack([family.blockage_factor for family in isolated])
+    assert np.any(np.all(loss > 0, axis=0))
+    np.testing.assert_array_equal(loss[~support], 0.)
+    combined = sample_on_mesh(machine, charts, mesh)
+    active = support.any(axis=0)
+    np.testing.assert_array_equal(combined.blade_present, active)
+    np.testing.assert_array_equal(combined.blockage_factor[~active], 1.)
+    np.testing.assert_allclose(combined.blockage_factor, 1 - loss.sum(axis=0), atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("axial_overlap", [0.05, -0.08, -0.25])
 def test_tandem_envelope_and_inter_element_support(rotor67_machine, axial_overlap):
     machine = split_to_tandem(
         rotor67_machine, chord_split=0.5, axial_overlap=axial_overlap, pitch_position=0.5,
@@ -111,6 +133,15 @@ def test_tandem_envelope_and_inter_element_support(rotor67_machine, axial_overla
         assert aft_start > front_end + 1
         assert not np.any(sampled.blade_present[gap, j])
         np.testing.assert_array_equal(sampled.blockage_factor[gap, j], 1.0)
+        np.testing.assert_array_equal(sampled.camber_curvature[gap, j], 0.0)
+        step = np.hypot(np.diff(mesh.z[:, j]), np.diff(mesh.r[:, j]))
+        for support in (front.blade_present, aft.blade_present):
+            run = np.flatnonzero(support[:, j])
+            length = np.r_[0, np.cumsum(step[run[0]:run[-1]])]
+            expected = abs(np.gradient(sampled.metal_angle[run, j], length))
+            error = abs(sampled.camber_curvature[run, j] - expected)
+            assert error.max() < 1e-9
+            print(f"Tandem overlap {axial_overlap}: max within-run curvature error {error.max():g} 1/m")
 
 
 @pytest.fixture(scope="module")

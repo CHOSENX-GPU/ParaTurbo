@@ -147,5 +147,12 @@ def reconstruct(z, r, theta, b, count) -> tuple:
         raise SettingsError("Supply a positive integer blade count.")
     if not np.all(np.isfinite(b) & (b > 0) & (b <= 1)):
         raise GeometryError("Supply a finite open fraction b in (0, 1].")
+    pinches = np.argwhere(b[:, 1:-1] == 1)
+    if len(pinches):
+        k, j = pinches[0] + [0, 1]
+        raise GeometryError(
+            f"Interior zero-thickness pinch at span index {k}, chord index {j}, "
+            f"(z, r)=({z[k, j]:.9g}, {r[k, j]:.9g}) m. Supply b < 1 inside the metal."
+        )
     half = np.pi * (1 - b) / count
     return side_xyz(z, r, theta - half), side_xyz(z, r, theta + half)

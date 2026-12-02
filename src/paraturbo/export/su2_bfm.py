@@ -17,7 +17,8 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
-from paraturbo.errors import ExportError
+from paraturbo.errors import ExportError, GeometryError
+from paraturbo.fields import reconstruct_edge_normals
 from paraturbo.fields.forward import chart_gradient
 from paraturbo.grid.ops.metrics import cell_fields
 
@@ -27,21 +28,6 @@ VARIABLES = (
     "1:axial_coordinate 2:radial_coordinate 3:n_ax 4:n_tang 5:n_rad 6:blockage_factor "
     "7:dblockage_daxial 8:dblockage_dradial 9:x_LE 10:axial_chord"
 )
-
-
-def _edge_filled(normal: np.ndarray) -> np.ndarray:
-    """Copy the nearest defined chord normal onto merged edge nodes (never used by SU2_BFM)."""
-    if normal.ndim != 3 or normal.shape[-1] != 3 or normal.shape[1] < 2:
-        raise ExportError("Supply TABLE normals with shape (span, chord >= 2, 3).")
-    out = normal.copy()
-    if not np.isfinite(out[:, 1:-1]).all():
-        raise ExportError("The normal field is undefined away from the blade edges.")
-    for j, k in ((0, 1), (-1, -2)):
-        bad = ~np.isfinite(out[:, j]).all(axis=-1)
-        out[bad, j] = out[bad, k]
-    if not np.isfinite(out).all():
-        raise ExportError("Supply at least one finite normal per chordwise line.")
-    return out
 
 
 def table_columns(fields) -> np.ndarray:
@@ -78,9 +64,6 @@ def table_columns(fields) -> np.ndarray:
         raise ExportError("TABLE needs positive radius and axial chord and 0 < b <= 1.")
     if not np.isfinite(fields.normal[b < 1]).all():
         raise ExportError("TABLE normals must be finite inside the metal.")
-    normal = _edge_filled(fields.normal)
-    if np.any(np.abs(np.linalg.norm(normal, axis=-1) - 1) > 1e-8):
-        raise ExportError("TABLE normals must have unit length within 1e-8. Recompute the fields.")
     jacobian = cell_fields(np.stack((z.T, r.T), axis=-1), orientation=1)["folded"].T
     invalid = np.argwhere(~np.isfinite(jacobian) | (jacobian <= 0))
     if len(invalid):
@@ -88,6 +71,12 @@ def table_columns(fields) -> np.ndarray:
         raise ExportError(
             f"TABLE cell (span={j}, chord={i}) has a nonpositive Jacobian. Check chart geometry."
         )
+    try:
+        normal = reconstruct_edge_normals(fields)
+    except GeometryError as exc:
+        raise ExportError(f"Cannot reconstruct TABLE edge normals. {exc}") from exc
+    if np.any(np.abs(np.linalg.norm(normal, axis=-1) - 1) > 1e-12):
+        raise ExportError("TABLE normals must have unit length within 1e-12. Recompute the fields.")
     try:
         gradient = chart_gradient(z, r, b, span, chi)
     except np.linalg.LinAlgError as exc:

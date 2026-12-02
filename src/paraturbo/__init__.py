@@ -20,8 +20,9 @@ from paraturbo._data import data_path
 from paraturbo._version import __version__
 from paraturbo.cases import list_cases
 from paraturbo.cases import load as load_case
+from paraturbo.delivery import DomainContract, ExportReport, export_turboautomesh, export_turbobfm
 from paraturbo.design.bfm_sensitivity import BFMJacobianResult, bfm_jacobian
-from paraturbo.design.builder import modify
+from paraturbo.design.builder import ModificationResult, modify, sweep_lean
 from paraturbo.design.checks import CheckLimits, CheckReport, check
 from paraturbo.design.compare import Comparison, compare
 from paraturbo.design.families import compare_families
@@ -69,13 +70,16 @@ __all__ = [
     "ConstraintConflictError",
     "DOEResult",
     "DesignVector",
+    "DomainContract",
     "ExportError",
+    "ExportReport",
     "FitResult",
     "GeometryError",
     "InvalidDesignError",
     "JacobianResult",
     "MeshingError",
     "ModalBasis",
+    "ModificationResult",
     "ParaTurboError",
     "PointSet",
     "ReadError",
@@ -97,6 +101,8 @@ __all__ = [
     "design",
     "equivalent_solidity",
     "export",
+    "export_turboautomesh",
+    "export_turbobfm",
     "family_blade_fields",
     "fields",
     "fit",
@@ -116,5 +122,6 @@ __all__ = [
     "split_to_tandem",
     "surface_jvp",
     "surface_vjp",
+    "sweep_lean",
     "turbo",
 ]

@@ -5,10 +5,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
-from functools import cache
+from functools import cache, lru_cache
 from itertools import combinations
 from math import fsum, gcd, lcm
 from numbers import Integral, Real
+from re import search
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +28,7 @@ from paraturbo.geometry._cuts import SIDES, span_cut
 from paraturbo.geometry.meridional import _row_meridian
 from paraturbo.geometry.model import BladeRow, Machine, Wall
 from paraturbo.geometry.stream import StreamSurface, _readonly
+from paraturbo.geometry.validation import GeometryIssue, inspect_row_geometry
 from paraturbo.results import ResultMixin, result_record
 
 if TYPE_CHECKING:
@@ -202,12 +204,14 @@ class CheckReport(ResultMixin):
     margins: Mapping[str, float]
     metrics: Mapping[str, NDArray]
     limits: CheckLimits
+    issues: tuple[GeometryIssue, ...] = ()
     valid: bool = field(init=False)
 
     def __post_init__(self) -> None:
         """Own the report data and derive validity from the hard failures."""
         object.__setattr__(self, "failed", tuple(self.failed))
         object.__setattr__(self, "warnings", tuple(self.warnings))
+        object.__setattr__(self, "issues", tuple(self.issues))
         object.__setattr__(self, "valid", not self.failed)
         object.__setattr__(
             self,
@@ -222,7 +226,7 @@ class CheckReport(ResultMixin):
         """Serialize the mappings as dictionaries and restore report invariants on load."""
         return type(self), (
             self.machine, self.row, self.failed, self.warnings, dict(self.margins),
-            dict(self.metrics), self.limits,
+            dict(self.metrics), self.limits, self.issues,
         )
 
     def summary(self) -> str:
@@ -890,6 +894,98 @@ def _inter_row_clearance(machine, index, span, u):
     return gap
 
 
+def _check_issues(blade, margins, metrics, limits, failed, issues):
+    """Locate the older scalar checks in the same record as the topology findings."""
+    rules = {
+        "min_thickness_m": ("MIN_THICKNESS", "m", limits.min_thickness_m,
+                            "Increase interior stock smoothly on both sides."),
+        "min_clearance_m": ("ENDWALL_CLEARANCE", "m", limits.min_clearance_m,
+                            "Check the trimmed metal against the machine endwalls."),
+        "spanwise_progression": ("SPAN_FOLD", None, 0.0,
+                                 "Reduce the deformation or inspect the folded span interval."),
+        "inter_family_clearance_m": (
+            "FAMILY_CLEARANCE", "m", limits.min_inter_family_clearance_m,
+            "Increase the spacing between families or reduce their stock.",
+        ),
+        "inter_row_clearance_m": ("ROW_CLEARANCE", "m", limits.min_inter_row_clearance_m,
+                                  "Increase the axial spacing between adjacent rows."),
+        "le_curvature_spike": ("LE_CURVATURE_SPIKE", None, limits.max_le_curvature_spike,
+                               "Inspect the leading-edge shoulder and smooth its curvature."),
+        "le_curvature_slope_jump": (
+            "LE_CURVATURE_SLOPE_JUMP", None, limits.max_le_curvature_slope_jump,
+            "Inspect the leading-edge blend for an abrupt change in curvature slope.",
+        ),
+    }
+    for key, (code, unit, threshold, remedy) in rules.items():
+        advisory = key in ("le_curvature_spike", "le_curvature_slope_jump")
+        if key not in failed and not (advisory and margins.get(key, 0) < 0):
+            continue
+        eta, value = None, margins.get(key)
+        if key in metrics and "span_fraction" in metrics:
+            values = metrics[key]
+            i = np.argmax(values) if advisory else np.argmin(values)
+            eta, value = float(metrics["span_fraction"][i]), float(values[i])
+        elif threshold is not None and value is not None:
+            value += threshold
+        issues.append(GeometryIssue(
+            code, "warning" if advisory else "error", blade.name, eta=eta,
+            value=value, limit=threshold, unit=unit, remedy=remedy,
+        ))
+    return tuple(issues)
+
+
+@lru_cache(maxsize=8)
+def _topology_issues(blade):
+    findings = []
+    for issue in inspect_row_geometry(blade):
+        if issue.code == "ENDWALL_EXTRAPOLATION":
+            residual = search(r"misses the target radius by ([\d.e+-]+) m", issue.remedy)
+            if residual is not None and (error := float(residual[1])) <= 1e-11:
+                # A supplemental cut can exhaust the iteration limit below
+                # the cut's existing radial bracket tolerance.
+                issue = replace(
+                    issue, code="SPAN_CUT_RESIDUAL", severity="warning",
+                    value=error, limit=1e-11, unit="m",
+                )
+        findings.append(issue)
+    return tuple(findings)
+
+
+def _secondary_wall_issues(machine, blade, limits):
+    if not blade.splitters:
+        return []
+    issues = []
+    lo, hi = _wall_knots(machine.hub, machine.shroud)[[0, -1]]
+    for family in blade.splitters:
+        for name, eta, sign in (("hub", 0., 1), ("shroud", 1., -1)):
+            wall = machine.walls[name]
+            trim = family.walls[name]
+            attached = np.array_equal(wall.points, trim.points)
+            threshold = 0. if attached else limits.min_clearance_m
+            for side in SIDES:
+                xyz, _ = span_cut(family, side, family.surface.chord, eta)
+                z = xyz[:, 2]
+                radius = np.hypot(xyz[:, 0], xyz[:, 1])
+                overhang = np.maximum(lo - z, z - hi)
+                j = int(np.argmax(overhang))
+                if overhang[j] > 1e-12:
+                    code, value, limit = "ENDWALL_OVERHANG", overhang[j], 0.
+                    remedy = "Extend both physical endwalls through the family's metal."
+                else:
+                    gap = sign * (radius - wall(np.clip(z, lo, hi)))
+                    j = int(np.argmin(gap))
+                    if gap[j] >= threshold - 1e-12:
+                        continue
+                    code, value, limit = "ENDWALL_CLEARANCE", gap[j], threshold
+                    remedy = f"Adjust the family's {name} trim to recover the radial clearance."
+                issues.append(GeometryIssue(
+                    code, "error", blade.name, family.name, side, eta,
+                    float(family.surface.chord[j]), (float(z[j]), float(radius[j])),
+                    float(value), float(limit), "m", remedy,
+                ))
+    return issues
+
+
 def check(
     machine: Machine,
     row: int = 0,
@@ -960,17 +1056,41 @@ def check(
         warnings.append("Annulus contraction exceeds min_channel_area_ratio.")
     if height <= 0:
         limits = _resolve_lengths(limits, _row_reference_chord(blade))
+        failed = ("min_clearance_m",)
         return CheckReport(
-            machine.name, row, ("min_clearance_m",), tuple(warnings), margins, metrics, limits
+            machine.name, row, failed, tuple(warnings), margins, metrics, limits,
+            _check_issues(blade, margins, metrics, limits, failed, []),
         )
 
+    issues = list(_topology_issues(blade))
+    # The inspector can locate overhangs before a physical cut attempts wall extrapolation.
+    if any(issue.code == "ENDWALL_OVERHANG" for issue in issues):
+        limits = _resolve_lengths(limits, _row_reference_chord(blade))
+        return CheckReport(
+            machine.name, row, ("endwall_coverage",), tuple(warnings), margins, metrics, limits,
+            tuple(issues),
+        )
     base = _material_checks(machine, blade, limits, margins, metrics)
     if margins["spanwise_progression"] <= 0:
         limits = _resolve_lengths(limits, _row_reference_chord(blade))
         failed = ("spanwise_progression",)
         if margins["min_clearance_m"] < 0:
             failed += ("min_clearance_m",)
-        return CheckReport(machine.name, row, failed, tuple(warnings), margins, metrics, limits)
+        return CheckReport(
+            machine.name, row, failed, tuple(warnings), margins, metrics, limits,
+            _check_issues(blade, margins, metrics, limits, failed, issues),
+        )
+    if any(issue.code == "ENDWALL_EXTRAPOLATION" for issue in issues):
+        limits = _resolve_lengths(limits, _row_reference_chord(blade))
+        return CheckReport(
+            machine.name, row, ("endwall_coverage",), tuple(warnings), margins, metrics, limits,
+            tuple(issues),
+        )
+    secondary_wall_issues = _secondary_wall_issues(machine, blade, limits)
+    issues.extend(secondary_wall_issues)
+    for issue in secondary_wall_issues:
+        if issue.code == "ENDWALL_CLEARANCE":
+            margins["min_clearance_m"] = min(margins["min_clearance_m"], issue.value - issue.limit)
 
     kind = machine.metadata.get("machine_type", machine.metadata.get("kind", "compressor"))
     warnings.extend(blade.orientation_warnings(compressor="turbine" not in str(kind).lower()))
@@ -1062,6 +1182,18 @@ def check(
         failed.append("min_thickness_m")
     if blade.te_type == "cut" and metrics["te_thickness_m"].min() <= 0:
         failed.append("te_thickness_m")
+    issue_checks = {
+        "CONTOUR_SELF_INTERSECTION": "self_intersection", "SIDE_CROSSING": "min_thickness_m",
+        "INTERIOR_PINCH": "min_thickness_m", "TE_LE_ORDER": "edge_order",
+        "ENDWALL_CLEARANCE": "min_clearance_m", "ENDWALL_OVERHANG": "endwall_coverage",
+    }
+    for issue in issues:
+        key = issue_checks.get(issue.code)
+        if key is not None and issue.severity == "error" and key not in failed:
+            failed.append(key)
     if margins["le_curvature_spike"] < 0:
         warnings.append("Leading-edge shoulder curvature spike exceeds max_le_curvature_spike.")
-    return CheckReport(machine.name, row, tuple(failed), tuple(warnings), margins, metrics, limits)
+    return CheckReport(
+        machine.name, row, tuple(failed), tuple(warnings), margins, metrics, limits,
+        _check_issues(blade, margins, metrics, limits, failed, issues),
+    )

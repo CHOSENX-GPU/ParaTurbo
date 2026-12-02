@@ -13,16 +13,24 @@ from paraturbo.geometry.readers import (
     read_yaml,
 )
 from paraturbo.geometry.stream import StreamSurface, meridional_distance
+from paraturbo.geometry.validation import (
+    GeometryIssue,
+    contour_self_intersections,
+    inspect_row_geometry,
+)
 
 __all__ = [
     "BladeFamily",
     "BladeRow",
     "BladeSurface",
+    "GeometryIssue",
     "Machine",
     "MeridionalSurface",
     "StreamSurface",
     "TrailingEdge",
     "Wall",
+    "contour_self_intersections",
+    "inspect_row_geometry",
     "load",
     "meridian",
     "meridional_distance",

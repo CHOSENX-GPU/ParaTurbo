@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import paraturbo as pt
-from paraturbo.design import ParametricBlade, SectionLaws
+from paraturbo.design import ParametricBlade, SectionLaws, add_splitter, split_to_tandem
 from paraturbo.design.section import BSpline, Cut
 from paraturbo.export.geomturbo import write_geomturbo
 from paraturbo.export.yaml import write_yaml
@@ -19,6 +19,26 @@ from paraturbo.geometry.readers.yaml import read_yaml
 
 _SIDES = ("pressure", "suction")
 _SCHEMA = ("row_id", "role", "blade_family", "periodicity", "phase_rad", "suction_side_override")
+
+
+@pytest.mark.parametrize("make_multi_family", [add_splitter, split_to_tandem])
+def test_geomturbo_rejects_multi_family_before_touching_destination(
+    rotor67_machine, tmp_path, make_multi_family,
+):
+    machine = make_multi_family(rotor67_machine)
+    row, = machine.rows
+    target = tmp_path / "new" / "rotor.geomTurbo"
+    with pytest.raises(pt.ExportError, match="cannot losslessly represent") as failure:
+        write_geomturbo(machine, target)
+    message = str(failure.value)
+    assert row.name in message
+    assert all(f"{f.name} ({f.blade_count} blades)" in message for f in row.blade_families)
+    assert not target.parent.exists()
+    existing = tmp_path / target.name
+    existing.write_bytes(b"original")
+    with pytest.raises(pt.ExportError):
+        write_geomturbo(machine, existing)
+    assert existing.read_bytes() == b"original"
 
 
 @pytest.fixture(scope="module")

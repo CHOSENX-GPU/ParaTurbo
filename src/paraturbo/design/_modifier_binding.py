@@ -13,6 +13,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.interpolate import CubicSpline
 
+from paraturbo import law as span_law
 from paraturbo.design.builder import Modifier, _EngStage, _Spec
 from paraturbo.design.bumps import BumpModifier
 from paraturbo.design.checks import _row_reference_chord
@@ -299,12 +300,23 @@ class _ModifierStep:
     operation: Modification | BumpModifier | FFDModifier
     response: Any = None
     convert: Any = None
+    pchip_controls: tuple[int, ...] = ()
 
     def tangent(self, machine, row, samples, incoming):
         if isinstance(self.operation, Modification):
-            return self.operation._step_jacobian(
+            if self.pchip_controls:
+                # PCHIP's slope limiter is not differentiable in the control
+                # values at branch changes. Upstream changes can cross a clamp.
+                missing = np.any(incoming != 0, axis=0)
+                missing[list(self.pchip_controls)] = True
+                incoming = incoming.copy()
+                incoming[:, missing] = 0
+            delta, jac = self.operation._step_jacobian(
                 machine, row, samples, incoming, self.response, self.convert
             )
+            if self.pchip_controls:
+                jac[:, missing] = np.nan
+            return delta, jac
         return self.operation._step_jacobian(machine, row, samples, incoming, self.response)
 
 
@@ -534,14 +546,20 @@ def _bind_modifier(builder, bounds, stations):
                         if name in ("suction_thickness", "pressure_thickness"):
                             if getattr(entry, f"{name}_mode") == "conformal":
                                 unit = "mprime"
-                    if type(law) is not SpanLaw:
+                    if isinstance(law, span_law._InterpolatingLaw) and law.interpolation == "pchip":
+                        values = tuple(value for _, value in law.points)
+                        if stations is not None and stations != len(values):
+                            raise SettingsError(f"Keep the explicit PCHIP stations for {name}.")
+                    elif type(law) is SpanLaw:
+                        law = _resize_span_law(law, stations, name)
+                        values = law.values
+                    else:
                         raise SettingsError(
-                            f"Replace stage {i} {name} with a SpanLaw to expose its controls."
+                            f"Use a SpanLaw or explicit PCHIP stations for stage {i} {name}."
                         )
-                    law = _resize_span_law(law, stations, name)
                     key = stem + label
                     indices = tuple(add(key, f"{key}[{k}]", v, unit, width)
-                                    for k, v in enumerate(law.values))
+                                    for k, v in enumerate(values))
                     law_controls[name] = (law, unit, indices)
                 control = law_controls
             elif isinstance(entry, BumpModifier):
@@ -632,19 +650,29 @@ def _replay_steps(vector: DesignVector, machine, bindings, p, identity):
         if isinstance(entry, (_EngStage, Modification)):
             laws = {}
             response = {}
+            pchip_controls = []
             for key, (law, unit, indices) in control.items():
                 values = p[list(indices)]
-                if identity is not None:
+                pchip = isinstance(law, span_law._InterpolatingLaw)
+                if identity is not None and not pchip:
                     response[key] = identity[list(indices)]
                 if isinstance(entry, _EngStage):
                     setting = entry.inputs[key]
                     # Evaluate in the original units to reproduce the
                     # builder exactly, including degree/mm conversion.
                     factor = _UNIT.get(unit, (unit, 1))[1]
-                    values = np.where(values == vector._p0[list(indices)], law.values,
+                    original = [y for _, y in law.points] if pchip else law.values
+                    values = np.where(values == vector._p0[list(indices)], original,
                                       values / factor)
-                    laws[key] = replace(setting, law=replace(law, values=values))
-                    if identity is not None:
+                    if pchip:
+                        pchip_controls.extend(indices)
+                        updated = span_law.from_points(
+                            np.column_stack((law._breaks(), values)), interpolation="pchip",
+                        )
+                    else:
+                        updated = replace(law, values=values)
+                    laws[key] = replace(setting, law=updated)
+                    if identity is not None and not pchip:
                         response[key] = response[key] / factor
                 else:
                     laws[key] = replace(law, values=values)
@@ -657,7 +685,7 @@ def _replay_steps(vector: DesignVector, machine, bindings, p, identity):
                     yield _ModifierStep(builder._engineering(machine, stage))
                 else:
                     op, convert = builder._engineering(machine, stage, with_tangent=True)
-                    yield _ModifierStep(op, response, convert)
+                    yield _ModifierStep(op, response, convert, tuple(pchip_controls))
             continue
         indices = list(control)
         values = p[indices]

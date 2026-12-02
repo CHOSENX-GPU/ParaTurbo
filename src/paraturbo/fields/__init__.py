@@ -9,7 +9,7 @@ from paraturbo.fields.chart import (
     reconstruct,
 )
 from paraturbo.fields.forward import combine_blockage
-from paraturbo.fields.meridional import MeshFields, sample_on_mesh
+from paraturbo.fields.meridional import MeshFields, reconstruct_edge_normals, sample_on_mesh
 from paraturbo.fields.unsflow import open_fraction_from_unsflow
 
 __all__ = [
@@ -21,5 +21,6 @@ __all__ = [
     "family_blade_fields",
     "open_fraction_from_unsflow",
     "reconstruct",
+    "reconstruct_edge_normals",
     "sample_on_mesh",
 ]

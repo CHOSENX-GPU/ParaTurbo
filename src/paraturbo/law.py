@@ -7,11 +7,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import factorial
 from numbers import Number
+from typing import Literal
 
 import numpy as np
 from numpy.polynomial import Polynomial
 from numpy.typing import ArrayLike, NDArray
-from scipy.interpolate import CubicSpline, PPoly
+from scipy.interpolate import CubicSpline, PchipInterpolator, PPoly
 
 from paraturbo.design.spanlaw import SpanLaw
 from paraturbo.errors import SettingsError
@@ -61,13 +62,17 @@ def _stations(span: ArrayLike, order: int) -> NDArray:
 @dataclass(frozen=True)
 class _InterpolatingLaw:
     points: tuple[tuple[float, float | complex], ...]
-    _spline: CubicSpline = field(repr=False, compare=False)
+    interpolation: Literal["cubic", "pchip"]
+    _spline: PPoly = field(repr=False, compare=False)
 
     def __call__(self, span: ArrayLike) -> NDArray:
         return self.derivative(span, order=0)
 
     def derivative(self, span: ArrayLike, order: int = 1) -> NDArray:
+        """Evaluate a span derivative, taking the right-hand polynomial at interior knots."""
         x = _stations(span, order)
+        if self.interpolation == "pchip" and np.any(x.imag):
+            raise SettingsError("Use real span stations for PCHIP.")
         knots = self._spline.x
         interior = (x.real >= knots[0]) & (x.real <= knots[-1])
         real = np.clip(x.real, knots[0], knots[-1])
@@ -77,6 +82,11 @@ class _InterpolatingLaw:
         else:
             i = np.searchsorted(knots, real)
             result = np.where(knots[i] == real, np.asarray(self.points)[:, 1][i], result)
+            if self.interpolation == "pchip":
+                # Prevent a last-bit excursion at a flat endpoint of an interval.
+                y = np.asarray(self.points)[:, 1]
+                j = np.clip(i, 1, len(y) - 1)
+                result = np.clip(result, np.minimum(y[j - 1], y[j]), np.maximum(y[j - 1], y[j]))
         if np.iscomplexobj(x):
             for k in range(1, 4 - order):
                 result = result + self._spline(real, order + k) * (
@@ -88,17 +98,26 @@ class _InterpolatingLaw:
         return self._spline.x
 
 
-def from_points(points: ArrayLike) -> _InterpolatingLaw:
-    """Build a cubic interpolant through ordered (span, value) pairs.
+def from_points(
+    points: ArrayLike, interpolation: Literal["cubic", "pchip"] = "cubic",
+) -> _InterpolatingLaw:
+    """Interpolate ordered (dimensionless span, value) pairs in the supplied value units.
 
     Supply at least two distinct stations in [0, 1]. Values hold constant
     outside the supplied station range. Cubics use not-a-knot end conditions.
+    PCHIP accepts real values and preserves the bounds of each interval.
+    Its second derivative is piecewise, and flat extensions can introduce
+    slope jumps at the first and last control stations.
 
     Examples
     --------
     >>> from_points([(0, 1), (0.4, 2), (1, 0)])([0, 0.4, 1]).tolist()
     [1.0, 2.0, 0.0]
+    >>> float(from_points([(0, 0), (0.5, 1), (1, 1)], interpolation="pchip")(0.8))
+    1.0
     """
+    if interpolation not in ("cubic", "pchip"):
+        raise SettingsError("Choose interpolation='cubic' or interpolation='pchip'.")
     try:
         pairs = np.asarray(points)
     except (TypeError, ValueError) as exc:
@@ -113,8 +132,15 @@ def from_points(points: ArrayLike) -> _InterpolatingLaw:
     ):
         raise SettingsError("Order the distinct real span stations increasingly in [0, 1].")
     x = stations.tolist()
-    y = values.tolist()
-    return _InterpolatingLaw(tuple(zip(x, y, strict=True)), CubicSpline(x, y))
+    if interpolation == "pchip":
+        if np.any(values.imag):
+            raise SettingsError("Supply real control values for PCHIP.")
+        y = values.real.tolist()
+        spline = PchipInterpolator(x, y)
+    else:
+        y = values.tolist()
+        spline = CubicSpline(x, y)
+    return _InterpolatingLaw(tuple(zip(x, y, strict=True)), interpolation, spline)
 
 
 @dataclass(frozen=True)
@@ -229,7 +255,7 @@ def _to_record(law: Law) -> dict:
     if isinstance(law, SpanLaw):
         return {"kind": "spanlaw", **law.to_dict()}
     if isinstance(law, _InterpolatingLaw):
-        return {"kind": "points", "points": law.points}
+        return {"kind": "points", "points": law.points, "interpolation": law.interpolation}
     if isinstance(law, _Profile):
         return {"kind": law.kind, "values": law.values, "edge": law.edge}
     if isinstance(law, PPoly) and law.c.ndim == 2:
@@ -244,7 +270,7 @@ def _from_record(record: Mapping) -> Law:
         if kind == "spanlaw":
             return SpanLaw.from_dict({k: v for k, v in record.items() if k != "kind"})
         if kind == "points":
-            return from_points(record["points"])
+            return from_points(record["points"], record.get("interpolation", "cubic"))
         if kind == "polynomial":
             return PPoly(record["coefficients"], record["knots"], record["extrapolate"])
         factory = {"tip": tip, "hub": hub, "ends": ends, "bow": bow}[kind]

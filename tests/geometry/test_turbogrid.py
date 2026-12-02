@@ -193,3 +193,21 @@ def test_axial_inversion_restores_walls_and_metal(tmp_path):
     actual, expected = pt.blade_fields(inverted), pt.blade_fields(reference)
     for name in ("z", "r", "blockage_factor", "normal"):
         np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
+
+
+def test_inverted_open_profiles_match_explicit_closure_in_blockage(tmp_path):
+    paths, _, _ = _write_profile_case(tmp_path / "reversed_open", closed=False, axial_sign=-1)
+    closed_paths, _, _ = _write_profile_case(tmp_path / "closed", closed=True)
+    read = pt.geometry.read_turbogrid
+    with pytest.raises(GeometryError, match=r"close Profile 1 .*gap"):
+        read(*paths, blade_count=15, closure="strict", invert_axial=True)
+    with pytest.warns(UserWarning, match=r"linearly closed Profile \d+") as caught:
+        machine = read(
+            *paths, blade_count=15, closure="linear", max_closure_gap_m=.14e-3, invert_axial=True,
+        )
+    assert len(caught) == 9
+    actual = pt.blade_fields(machine)
+    expected = pt.blade_fields(read(*closed_paths, blade_count=15))
+    np.testing.assert_array_equal(actual.z, expected.z)
+    np.testing.assert_array_equal(actual.r, expected.r)
+    np.testing.assert_allclose(actual.blockage_factor, expected.blockage_factor, atol=1e-9, rtol=0)

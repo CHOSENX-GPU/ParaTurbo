@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib import import_module
-from numbers import Real
+from numbers import Integral, Real
 from pathlib import Path
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Literal, Self
@@ -21,6 +21,9 @@ from paraturbo.design._engineering_spec import BUILDER_UNITS as _UNITS
 from paraturbo.design._engineering_spec import EDGE_CURVES as _EDGE_CURVES
 from paraturbo.design._engineering_spec import KERNEL_LAWS as _LAWS
 from paraturbo.design._engineering_spec import SCALAR_CONTROLS as _SCALAR_CONTROLS
+from paraturbo.design._section_ops import _stacking_point
+from paraturbo.design.channel import _family_trim, _trim
+from paraturbo.design.checks import CheckLimits, CheckReport, _check_limits, check
 from paraturbo.design.conventions import flow_to_machine
 from paraturbo.design.modify import (
     BladeModifier,
@@ -34,14 +37,15 @@ from paraturbo.design.modify import (
 from paraturbo.design.spanlaw import SpanLaw
 from paraturbo.errors import GeometryError, InvalidDesignError, ParaTurboError, SettingsError
 from paraturbo.geometry._cuts import SIDES, row_edges, span_cut
+from paraturbo.geometry.fit import BladeSurface
 from paraturbo.geometry.model import BladeRow, Machine
 from paraturbo.geometry.stream import StreamSurface
+from paraturbo.geometry.validation import GeometryIssue
 from paraturbo.results import YamlMixin, _plain, _read_yaml
 
 from . import _engineering_spec
 
 if TYPE_CHECKING:
-    from paraturbo.design.checks import CheckLimits
     from paraturbo.design.vector import DesignVector, _Bound
 
 _DESIGN = "paraturbo.design"
@@ -1265,3 +1269,359 @@ def modify(machine: Machine, row: int = 0) -> Modifier:
     1
     """
     return Modifier(machine, row)
+
+
+@dataclass(frozen=True)
+class ModificationResult:
+    """Fitted sweep/lean result and before/after geometry checks.
+
+    Requested and achieved pairs use trimmed span fractions and the units
+    in their keys: `axial_mm`, `tangential_mm` and `restagger_deg`.
+
+    Examples
+    --------
+    >>> from paraturbo.cases import load
+    >>> sweep_lean(load("rotor67")).after.valid
+    True
+    """
+
+    machine: Machine
+    before: CheckReport
+    after: CheckReport
+    requested: Mapping[str, tuple[tuple[float, float], ...]]
+    achieved: Mapping[str, tuple[tuple[float, float], ...]]
+    repairs: tuple[GeometryIssue, ...]
+
+
+def _select_family(blade, family):
+    if family is None or family == blade.blade_family:
+        return 0, blade
+    for i, metal in enumerate(blade.splitters, 1):
+        if family == metal.name:
+            return i, metal
+    if isinstance(family, Integral) and not isinstance(family, bool):
+        if family == 0:
+            return 0, blade
+        if 0 < family <= len(blade.splitters):
+            return int(family), blade.splitters[family - 1]
+    raise SettingsError(f"Select a blade family of {blade.name} by index or name.")
+
+
+def _replace_family(machine, row, index, metal):
+    blade = machine.rows[row]
+    if index:
+        families = list(blade.splitters)
+        families[index - 1] = metal
+        blade = replace(blade, splitters=tuple(families))
+    else:
+        blade = metal
+    rows = list(machine.rows)
+    rows[row] = blade
+    return replace(machine, rows=tuple(rows))
+
+
+def _law_probes(law):
+    knots = law._breaks()
+    start, width = knots[:-1], np.diff(knots)
+    roots = law._spline.derivative().roots(extrapolate=False)
+    return np.r_[knots, roots[np.isfinite(roots)], start + .05 * width,
+                 start + .5 * width, start + .95 * width]
+
+
+def _law_grid(law):
+    # A global cubic surface fit needs local resolution on the flat sides of
+    # short PCHIP ramps as well as inside them. Grade back to the ordinary span
+    # spacing instead of leaving a wide spline cell next to a narrow one.
+    knots = law._breaks()
+    clustered = np.flatnonzero(np.diff(knots) < .05)
+    sections = []
+    for i in clustered:
+        a, b = knots[i:i + 2]
+        width = b - a
+        steps = width * 2. ** np.arange(-5., 2.)
+        sections.extend((np.linspace(a, b, 17), a - steps, b + steps))
+    return np.concatenate(sections) if sections else np.array([])
+
+
+def _physical_sections(metal, span, chord):
+    xyz = np.stack([span_cut(metal, side, chord, span[:, None])[0] for side in SIDES])
+    theta = np.unwrap(np.unwrap(np.arctan2(xyz[..., 1], xyz[..., 0]), axis=-1), axis=1)
+    theta[1] -= 2 * np.pi * np.rint((theta[1, 0, 0] - theta[0, 0, 0]) / (2 * np.pi))
+    return xyz[..., 2], theta
+
+
+def _physical_pivot(z, theta, stacking):
+    section = np.stack((z, theta), axis=-1)
+    edges = section[:, :, [0, -1]].mean(axis=0)
+    if stacking == "centroid":
+        rings = np.concatenate((section[0], section[1, :, :0:-1]), axis=1)
+        pivot = np.stack([_stacking_point(ring, "centroid") for ring in rings])
+    else:
+        fraction = {"le": 0.0, "te": 1.0}[stacking] if isinstance(stacking, str) else stacking
+        pivot = edges[:, 0] + fraction * (edges[:, 1] - edges[:, 0])
+    return pivot, edges[:, 1] - edges[:, 0]
+
+
+def _moved_trim(machine, metal, z):
+    walls = dict(metal.walls)
+    for name, gap_name, k, sign in (
+        ("hub", "hub_gap_m", 0, 1), ("shroud", "tip_gap_m", -1, -1),
+    ):
+        edge = z[:, k, [0, -1]].mean(axis=0)
+        if isinstance(metal, BladeRow):
+            gap = getattr(metal, gap_name)
+            if gap is not None and gap[0] != gap[1]:
+                walls[name] = _trim(machine.walls[name], gap, edge, sign)
+        else:
+            original = np.mean([span_cut(metal, side, [0., 1.], float(k != 0))[0][:, 2]
+                                for side in SIDES], axis=0)
+            scale = np.diff(edge)[0] / np.diff(original)[0]
+            if scale <= 0:
+                raise GeometryError(f"{metal.name}: moved trailing edge must follow leading edge.")
+            outer = machine.walls[name]
+
+            def shift(x, a=edge[0], b=original[0], s=scale):
+                return a + (x - b) * s
+
+            walls[name] = _family_trim(
+                outer, metal.walls[name], outer, shift, sign,
+            )
+    return walls
+
+
+def _move_sections(machine, metal, span, laws, axial_sign, theta_sign, stacking):
+    chord = metal.surface.chord
+    z, theta = _physical_sections(metal, span, chord)
+    pivot, _ = _physical_pivot(z, theta, stacking)
+    dx = axial_sign * 1e-3 * laws["axial_mm"](span)
+    ds = theta_sign * 1e-3 * laws["tangential_mm"](span)
+    angle = np.deg2rad(laws["restagger_deg"](span))
+    z0, t0 = pivot.T
+    moved_z0 = z0 + dx
+    radius = metal.radius(moved_z0, span)[:, None]
+    x, dtheta = z - z0[:, None], theta - t0[:, None]
+    c, s = np.cos(angle)[:, None], np.sin(angle)[:, None]
+    eta = span[:, None]
+    walls = metal.walls
+    moves_edges = np.any(dx) or np.any(angle)
+    # Tapered clearances follow the moved edges. Iterate the small coupling
+    # between the re-anchored wall radius and the physical rotation plane.
+    for _ in range(12):
+        new_z = x * c - radius * dtheta * s + moved_z0[:, None]
+        if moves_edges:
+            walls = _moved_trim(machine, metal, new_z)
+        new_radius = ((1 - eta) * walls["hub"](moved_z0[:, None])
+                      + eta * walls["shroud"](moved_z0[:, None]))
+        if np.max(abs(new_radius - radius)) <= 1e-12 or not np.any(angle):
+            radius = new_radius
+            break
+        radius = new_radius
+    else:
+        raise GeometryError("Restagger or sweep less to keep the tapered clearance trim stable.")
+    if np.any(radius <= 0):
+        raise GeometryError("The stacking point must have positive radius on the moved meridian.")
+    new_theta = (x * s + ds[:, None]) / radius + dtheta * c + t0[:, None]
+    r = (1 - eta) * walls["hub"](new_z) + eta * walls["shroud"](new_z)
+    if np.any(r <= 0):
+        raise GeometryError("Blade motion leaves the positive-radius stream surface.")
+    xyz = np.stack((r * np.cos(new_theta), r * np.sin(new_theta), new_z), axis=-1)
+    # Pin merged edges before fitting, including a cut blade's common LE.
+    edges = [0] if metal.te_type == "cut" else [0, -1]
+    xyz[1, :, edges] = xyz[0, :, edges]
+    surface = BladeSurface.from_samples(span, chord, dict(zip(SIDES, xyz, strict=True)),
+                                        metal.te_type)
+    pad = min(.01, .25 * np.diff(span).min())
+    return replace(metal, surface=surface, walls=walls, span_limits=(-pad, 1 + pad))
+
+
+def _measure_motion(original, moved, span, stacking, axial_sign, theta_sign):
+    chord = original.surface.chord
+    a, ac = _physical_pivot(*_physical_sections(original, span, chord), stacking)
+    b, bc = _physical_pivot(*_physical_sections(moved, span, chord), stacking)
+    radius = moved.radius(b[:, 0], span)
+    dtheta = b[:, 1] - a[:, 1]
+    angle = np.arctan2(radius * bc[:, 1], bc[:, 0]) - np.arctan2(radius * ac[:, 1], ac[:, 0])
+    return {
+        "axial_mm": 1e3 * axial_sign * (b[:, 0] - a[:, 0]),
+        "tangential_mm": 1e3 * theta_sign * radius * np.arctan2(np.sin(dtheta), np.cos(dtheta)),
+        "restagger_deg": np.rad2deg(np.arctan2(np.sin(angle), np.cos(angle))),
+    }
+
+
+def _repair_displacement_bound(surface, limits):
+    # Tensor-product B-spline basis weights are nonnegative and sum to one.
+    # Apply the same bound to the derivatives used by linear span extension.
+    lo, hi = surface.span[[0, -1]]
+    extension = max(lo - limits[0], limits[1] - hi, 0.)
+    bound = 0.
+    for splines in surface._splines.values():
+        spline = splines[0]
+        ts, tu = spline.get_knots()
+        ks, ku = spline.degrees
+        ns, nu = len(ts) - ks - 1, len(tu) - ku - 1
+        control = np.stack([item.get_coeffs() for item in splines], axis=-1).reshape(ns, nu, 3)
+        derivative = ks * np.diff(control, axis=0) / (
+            ts[ks + 1:ks + ns] - ts[1:ns]
+        )[:, None, None]
+        bound = max(bound, np.linalg.norm(control, axis=-1).max()
+                    + extension * np.linalg.norm(derivative, axis=-1).max())
+    return float(bound)
+
+
+def _repair_stock_or_shoulders(machine, row, index, metal, report, budget):
+    """Try a symmetric angular repair with zero displacement at both material edges."""
+    stock = max(0., -report.margins.get("min_thickness_m", 0.))
+    smooth = {issue.code for issue in report.issues if issue.severity == "warning"} & {
+        "SECTION_TURN", "LE_CURVATURE_SPIKE", "LE_CURVATURE_SLOPE_JUMP",
+    }
+    if not (stock or smooth):
+        return machine, metal, report, ()
+    surface = metal.surface
+    u = surface.chord
+    samples = np.stack([surface.samples[side] for side in SIDES])
+    r = np.linalg.norm(samples[..., :2], axis=-1)
+    theta = np.arctan2(samples[..., 1], samples[..., 0])
+    half = .5 * np.angle(np.exp(1j * (theta[1] - theta[0])))
+    side = np.sign(np.median(half[:, len(u) // 4:3 * len(u) // 4]))
+    if not side:
+        return machine, metal, report, ()
+    t = np.clip(np.minimum(u, 1 - u) / report.limits.chord_margin, 0., 1.)
+    blend = t**3 * (10 + t * (-15 + 6 * t))
+    change = side * blend * min(budget, stock) / np.mean(r, axis=0)
+    if smooth:
+        spline = CubicSpline(u, half, axis=1)
+        h = .005
+        change += blend * (.5 * (spline(np.clip(u - h, 0, 1))
+                                  + spline(np.clip(u + h, 0, 1))) - half)
+    amplitude = np.max(np.abs(change) * r)
+    if not amplitude:
+        return machine, metal, report, ()
+    change *= min(1., budget / amplitude)
+    for fraction in (1., .5, .25):
+        angle = theta + np.asarray([-1., 1.])[:, None, None] * (fraction * change)
+        delta = np.zeros_like(samples)
+        delta[..., :2] = r[..., None] * np.stack((np.cos(angle), np.sin(angle)), axis=-1)
+        delta[..., :2] -= samples[..., :2]
+        delta[:, :, [0, -1]] = 0.
+        surface = metal.surface.with_displacement(dict(zip(SIDES, delta, strict=True)))
+        if surface is metal.surface:
+            continue
+        bound = _repair_displacement_bound(surface, metal.span_limits)
+        if bound > budget:
+            change *= budget / bound
+            continue
+        repaired = replace(metal, surface=surface)
+        candidate = _replace_family(machine, row, index, repaired)
+        tested = check(candidate, row, limits=report.limits)
+        if set(tested.failed) - set(report.failed):
+            continue
+        improved = tested.margins.get("min_thickness_m", -np.inf) > report.margins.get(
+            "min_thickness_m", -np.inf,
+        )
+        new_smooth = {issue.code for issue in tested.issues}
+        if (stock and improved) or (smooth - new_smooth
+                                    and not tested.failed and not report.failed):
+            family = metal.blade_family if isinstance(metal, BladeRow) else metal.name
+            repair = GeometryIssue(
+                "SMOOTH_FLANK_REPAIR", "warning", machine.rows[row].name, family=family,
+                value=bound, limit=budget, unit="m",
+                remedy="Applied a symmetric flank correction with fixed camber and edges.",
+            )
+            return candidate, repaired, tested, (repair,)
+    return machine, metal, report, ()
+
+
+def sweep_lean(
+    machine: Machine,
+    *,
+    row: int = 0,
+    family: int | str | None = None,
+    axial_mm: Sequence[tuple[float, float]] | None = None,
+    positive_axial: Literal["forward", "aft"] = "aft",
+    tangential_mm: Sequence[tuple[float, float]] | None = None,
+    positive_tangential: Literal["rotation", "+theta"] = "rotation",
+    restagger_deg: Sequence[tuple[float, float]] | None = None,
+    stacking: Stacking = "centroid",
+    limits: CheckLimits | None = None,
+    max_repair_m: float = 0.0,
+) -> ModificationResult:
+    """Move one blade family's physical span sections using PCHIP station laws.
+
+    Each pair contains a trimmed span fraction and an offset in mm or degrees.
+    Aft means +Z. Positive rotation follows signed RPM. Restagger rotates the
+    section from +Z toward +theta in the developed (z, r_stack * theta) plane.
+    Centroid uses the enclosed section area. LE, TE and fractional stacking
+    use the chord between the two edge midpoints. Each point follows its
+    original span's meridian, with radius evaluated at its new axial position.
+    The selected family defaults to the main blade. Unresolved defects appear
+    in `after`. The optional repair budget is in metres.
+
+    Examples
+    --------
+    >>> from paraturbo.cases import load
+    >>> result = sweep_lean(load("rotor67"), axial_mm=[(0, 0), (1, 1)])
+    >>> round(result.achieved["axial_mm"][-1][1], 6)
+    1.0
+    """
+    _validate_row(machine, row)
+    blade = machine.rows[row]
+    index, metal = _select_family(blade, family)
+    if (positive_axial not in ("forward", "aft")
+            or positive_tangential not in ("rotation", "+theta")):
+        raise SettingsError("Choose forward/aft for axial and rotation/+theta for tangential sign.")
+    if not (stacking in ("centroid", "le", "te") if isinstance(stacking, str) else
+            isinstance(stacking, Real) and not isinstance(stacking, bool) and 0 <= stacking <= 1):
+        raise SettingsError("Choose stacking='centroid', 'le', 'te' or a chord fraction in [0, 1].")
+    if (not isinstance(max_repair_m, Real) or isinstance(max_repair_m, bool)
+            or not np.isfinite(max_repair_m) or max_repair_m < 0):
+        raise SettingsError("Supply a finite nonnegative repair budget in metres.")
+    axial_sign = 1 if positive_axial == "aft" else -1
+    theta_sign = blade.rotation if positive_tangential == "rotation" else 1
+    if tangential_mm is not None and not theta_sign:
+        raise SettingsError("Tangential motion in the rotation direction requires nonzero RPM. "
+                            "Use positive_tangential='+theta' for a stationary row.")
+    controls = {
+        key: span_law.from_points(pairs, interpolation="pchip")
+        for key, pairs in (("axial_mm", axial_mm), ("tangential_mm", tangential_mm),
+                           ("restagger_deg", restagger_deg)) if pairs is not None
+    }
+    laws = {key: controls.get(key, span_law.constant(0.))
+            for key in ("axial_mm", "tangential_mm", "restagger_deg")}
+    # Probe the actual geometric checks at every control, extremum and shoulder,
+    # using the same stations and resolved limits for the baseline and result.
+    probes = np.unique(np.concatenate([_law_probes(law) for law in controls.values()])) \
+        if controls else np.array([])
+    probes = probes[(probes >= 0) & (probes <= 1)]
+    configured = _check_limits(limits)
+    stations = np.union1d(configured.span_stations, probes)
+    before = check(machine, row, limits=replace(configured, span_stations=tuple(stations)))
+    original = metal
+    moved = machine
+    after = before
+    if any(any(value for _, value in law.points) for law in controls.values()):
+        dense = np.concatenate([_law_grid(law) for law in controls.values()])
+        dense = dense[(dense >= 0) & (dense <= 1)]
+        span = np.unique(np.r_[np.linspace(0, 1, 41), stations, metal.surface.span, dense])
+        requested_eta = np.unique([eta for law in controls.values() for eta, _ in law.points])
+        # Preserve requested knots when an ordinary sampling station is within roundoff.
+        distance = abs(span[:, None] - requested_eta).min(axis=1)
+        span = np.union1d(span[distance > 32 * np.finfo(float).eps], requested_eta)
+        span = span[np.r_[True, np.diff(span) > 32 * np.finfo(float).eps]]
+        metal = _move_sections(machine, metal, span, laws, axial_sign, theta_sign, stacking)
+        moved = _replace_family(machine, row, index, metal)
+        after = check(moved, row, limits=before.limits)
+    repairs = ()
+    if max_repair_m:
+        moved, metal, after, repairs = _repair_stock_or_shoulders(
+            moved, row, index, metal, after, max_repair_m,
+        )
+    requested, achieved = {}, {}
+    for key, law in controls.items():
+        eta = law._breaks()
+        requested[key] = tuple((float(x), float(y)) for x, y in law.points)
+        values = (_measure_motion(original, metal, eta, stacking, axial_sign, theta_sign)[key]
+                  if metal is not original else np.zeros_like(eta))
+        achieved[key] = tuple(zip(eta.tolist(), values.tolist(), strict=True))
+    return ModificationResult(
+        moved, before, after, MappingProxyType(requested), MappingProxyType(achieved), repairs,
+    )

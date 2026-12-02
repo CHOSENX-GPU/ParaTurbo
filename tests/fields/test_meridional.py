@@ -3,12 +3,13 @@
 
 import pickle
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import paraturbo as pt
-from paraturbo.fields.meridional import _reconstruct_edge_normals
+from paraturbo.fields import reconstruct_edge_normals
 
 
 @pytest.mark.parametrize("case", ["rotor67", "stage35"])
@@ -51,6 +52,17 @@ def test_sampled_clearance_on_unresolved_rotor_mesh(rotor67_machine, rotor67_fie
     assert not np.any(sampled.clearance_present & sampled.blade_present)
 
 
+def test_rotor67_clearance_is_identical_without_mesh_metadata(rotor67_machine, rotor67_fields):
+    mesh = pt.grid.s2m(rotor67_machine, gap_cells=3)
+    named = pt.fields.sample_on_mesh(rotor67_machine, rotor67_fields, mesh)
+    bare = pt.fields.sample_on_mesh(
+        rotor67_machine, rotor67_fields, SimpleNamespace(z=mesh.z, r=mesh.r),
+    )
+    np.testing.assert_array_equal(bare.clearance_present, named.clearance_present)
+    assert bare.clearance_present.sum() == 39
+    print(f"Rotor 67: {bare.clearance_present.sum()} clearance nodes, 0 mask differences")
+
+
 def test_swapped_stage_charts_are_rejected(stage35_machine):
     machine = stage35_machine
     rotor, stator = [pt.blade_fields(machine, row=k, span_nodes=5) for k in range(2)]
@@ -90,6 +102,14 @@ def test_chart_pickling_and_legacy_missing_metadata(rotor67_machine, rotor67_fie
     result = pt.fields.sample_on_mesh(machine, pickle.loads(pickle.dumps(legacy)), mesh)
     np.testing.assert_array_equal(result.blockage_factor, expected.blockage_factor)
     np.testing.assert_array_equal(result.normal, expected.normal)
+
+
+def test_inverse_rejects_interior_pinch(rotor67_fields):
+    b = rotor67_fields.blockage_factor.copy()
+    b[3, 4] = 1.0
+    chart = replace(rotor67_fields, blockage_factor=b)
+    with pytest.raises(pt.GeometryError, match="pinch at span index 3, chord index 4"):
+        chart.reconstruct()
 
 
 def _camber(u, eta, *, swept):
@@ -189,7 +209,7 @@ def test_edge_reconstruction_preserves_defined_cut_te(rotor67_fields):
     normal = rotor67_fields.normal.copy()
     normal[:, -1] = normal[:, -2]
     chart = replace(rotor67_fields, normal=normal, te_type="cut")
-    reconstructed = _reconstruct_edge_normals(chart)
+    reconstructed = reconstruct_edge_normals(chart)
     np.testing.assert_array_equal(reconstructed[:, -1], normal[:, -1])
     assert np.isnan(chart.normal[:, 0]).all()
     assert np.isfinite(reconstructed).all()
@@ -211,5 +231,5 @@ def test_edge_reconstruction_extrapolates_quadratic_past_rounded_chart_nodes(rot
         chart, z=z, r=np.ones_like(z), normal=normals,
         theta_lower=np.zeros_like(z), theta_upper=np.full_like(z, 0.1),
     )
-    result = _reconstruct_edge_normals(synthetic)
+    result = reconstruct_edge_normals(synthetic)
     np.testing.assert_allclose(result, np.broadcast_to(expected, result.shape), atol=1e-12, rtol=0)

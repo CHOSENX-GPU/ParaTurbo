@@ -212,6 +212,16 @@ def write_geomturbo(
         raise SettingsError("Supply a positive finite material-span extension.")
     if not machine.rows:
         raise ExportError("Supply a machine with at least one blade row.")
+    for row in machine.rows:
+        families = row.blade_families
+        if len(families) > 1:
+            detail = ", ".join(
+                f"{family.name} ({family.blade_count} blades)" for family in families
+            )
+            raise ExportError(
+                f"{row.name}: geomTurbo supports one blade family per row and cannot losslessly "
+                f"represent {detail}. Use the YAML exporter to preserve all families."
+            )
     path = Path(path)
     lines = [
         "GEOMETRY TURBO",

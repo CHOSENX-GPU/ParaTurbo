@@ -15,6 +15,7 @@ import yaml
 from numpy.typing import ArrayLike, NDArray
 from scipy.interpolate import BSpline, CubicHermiteSpline, make_interp_spline
 
+from paraturbo.design._clearances import _offset_anchors
 from paraturbo.errors import ExportError, GeometryError, ReadError
 from paraturbo.geometry._cuts import span_cut
 from paraturbo.geometry.model import WALL_SAMPLES, BladeRow, Machine, Wall
@@ -428,7 +429,46 @@ def _fit_endwall(wall, trims, sign, tolerance_m, opts):
                 ) from exc
 
 
-def _mapped_row(row, layout, walls, *, reference):
+def _normal_gap(outer, trim, sign):
+    # Wall.offset retains the displaced endpoints inside its two padding nodes.
+    # Recover the independent normal gap, which BladeFamily stores as a wall.
+    if len(trim.points) < len(outer.points) + 2:
+        return None
+    delta = trim.points[[1, -2]] - outer.points[[0, -1]]
+    tangent = np.diff(outer.points, axis=0)[[0, -1]]
+    normal = tangent[:, ::-1] * [-1, 1] / np.linalg.norm(tangent, axis=1)[:, None]
+    widths = np.sum(delta * (sign * normal), axis=1)
+    if np.any(widths < -1e-12) or not np.allclose(
+        delta, widths[:, None] * (sign * normal), rtol=0, atol=1e-12,
+    ):
+        return None
+    widths = np.maximum(widths, 0)
+    if abs(widths[1] - widths[0]) <= 1e-12:
+        return (float(widths.mean()),) * 2
+    return tuple(widths)
+
+
+def _family_trim(outer, trim, target, shift, sign):
+    if np.array_equal(trim.points, outer.points):
+        return target
+    gap = _normal_gap(outer, trim, sign)
+    if gap is not None:
+        anchors = (target.points[[0, -1], 0] if gap[0] == gap[1]
+                   else shift(_offset_anchors(outer, trim, gap, sign)))
+        return target.offset(gap, anchors, sign)
+
+    # Custom trims can have arbitrary gap profiles. Carry their radial offset
+    # relative to the parent wall through the same axial map as their metal.
+    lo, hi = target.points[[0, -1], 0]
+    knots = np.union1d(target.points[:, 0], shift(trim.points[:, 0]))
+    z = knots[(knots >= lo) & (knots <= hi)]
+    old_lo, old_hi = shift(outer.points[[0, -1], 0])
+    original = np.interp(z, [old_lo, old_hi], outer.points[[0, -1], 0])
+    offset = np.interp(original, *trim.points.T) - outer(original)
+    return Wall(np.column_stack((z, target(z) + offset)))
+
+
+def _mapped_row(row, layout, walls, *, reference, original_walls):
     if layout is not None and row.blade_count != layout.blade_count:
         raise GeometryError(f"{layout.name}: match the frozen blade count {layout.blade_count}.")
     edges = _edges(row, np.array([0.0, 0.5, 1.0]))
@@ -444,6 +484,22 @@ def _mapped_row(row, layout, walls, *, reference):
         "hub": _trim(walls["hub"], gaps.hub_gap_m, shift(edges[0]), 1),
         "shroud": _trim(walls["shroud"], gaps.tip_gap_m, shift(edges[-1]), -1),
     }
+    splitters = tuple(
+        _mapped_family(family, {
+            name: _family_trim(original_walls[name], family.walls[name], walls[name], shift, sign)
+            for name, sign in (("hub", 1), ("shroud", -1))
+        }, shift)
+        for family in row.splitters
+    )
+    return replace(
+        _mapped_family(row, trimmed, shift),
+        tip_gap_m=gaps.tip_gap_m,
+        hub_gap_m=gaps.hub_gap_m,
+        splitters=splitters,
+    )
+
+
+def _mapped_family(row, trimmed, shift):
     # Imported sections can be widely spaced. Resolve the span dependence of the
     # displacement between them without reparameterizing or refitting the metal.
     surface = row.surface
@@ -475,8 +531,6 @@ def _mapped_row(row, layout, walls, *, reference):
         row,
         surface=surface.with_displacement(delta, span=stations),
         walls=trimmed,
-        tip_gap_m=gaps.tip_gap_m,
-        hub_gap_m=gaps.hub_gap_m,
     )
 
 
@@ -575,6 +629,11 @@ class Channel:
                 trims["hub"].append((rows[-1].hub_gap_m, edges[0]))
             if rows[-1].tip_gap_m:
                 trims["shroud"].append((rows[-1].tip_gap_m, edges[-1]))
+            for family in row.splitters:
+                for wall, sign, eta in (("hub", 1, 0.), ("shroud", -1, 1.)):
+                    gap = _normal_gap(machine.walls[wall], family.walls[wall], sign)
+                    if gap is not None:
+                        trims[wall].append((gap, _edges(family, eta)))
         return cls(
             _fit_endwall(machine.hub, trims["hub"], 1, tolerance_m, opts),
             _fit_endwall(machine.shroud, trims["shroud"], -1, tolerance_m, opts),
@@ -746,7 +805,9 @@ class Channel:
         for blade, layout in zip(machine.rows, self.rows, strict=True):
             if blade.name != layout.name:
                 raise GeometryError(f"Expected row {layout.name!r}; check baseline row order.")
-            rows.append(_mapped_row(blade, layout, self.walls, reference=blade))
+            rows.append(_mapped_row(
+                blade, layout, self.walls, reference=blade, original_walls=machine.walls,
+            ))
         return self._machine(rows, machine)
 
     def _machine(self, rows, baseline):
@@ -794,7 +855,9 @@ class Channel:
             reference = baseline.rows[i] if baseline is not None and layout is not None else None
             if reference is not None and reference.name != layout.name:
                 raise GeometryError("Supply a baseline in the same layout order.")
-            row = _mapped_row(row, layout, self.walls, reference=reference)
+            row = _mapped_row(
+                row, layout, self.walls, reference=reference, original_walls=source.walls,
+            )
             rows.append(replace(row, name=layout.name) if layout is not None else row)
         return self._machine(rows, baseline)
 
