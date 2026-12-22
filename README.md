@@ -11,6 +11,8 @@
 </p>
 
 <p align="center">
+  <b><a href="https://chosenx-gpu.github.io/ParaTurbo/?lang=en">Open ParaTurbo ↗</a></b> ·
+  <a href="https://chosenx-gpu.github.io/ParaTurbo/formats.html?lang=en">Import geometry</a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="docs/getting-started.md">Quickstart</a> ·
   <a href="examples/README.md">Notebooks</a> ·
@@ -92,6 +94,8 @@ Click **Notebook** in the viewer, then run `python -m jupyterlab` in the downloa
 
 ## Bring your own geometry
 
-Start with [hub, shroud and blade-row CSV files](docs/geometry.md). Define [spanwise controls](docs/parameterization.md), check [clearance and contact](docs/constraints.md), then [save the design or export geomTurbo and STEP](docs/interoperability.md).
+In the [web app](https://chosenx-gpu.github.io/ParaTurbo/?lang=en), choose **Import** and drop one SECTIONAL geomTurbo file or a ZIP with `geometry.toml`, `hub.csv`, `shroud.csv` and one CSV per blade row. [Download a template and check units, column order and limits](https://chosenx-gpu.github.io/ParaTurbo/formats.html?lang=en). Geometry stays in your browser. The first edit loads the Python runtime.
+
+Define [spanwise controls](docs/parameterization.md), check [clearance and contact](docs/constraints.md), then [save the design or export geomTurbo and STEP](docs/interoperability.md).
 
 [Shape derivatives](docs/derivatives.md) · [Optimization](docs/optimization.md) · [Data sources](docs/provenance.md) · [Cite](CITATION.cff) · [Contribute](CONTRIBUTING.md) · [License](LICENSE) · [Notices](NOTICE)

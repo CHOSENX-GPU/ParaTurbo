@@ -1,0 +1,30 @@
+html[lang="en"] .zh,html:not([lang="en"]) .en,[hidden]{display:none!important}
+#importOpen,#useGeometry{border:0;background:#4256d7;color:white;padding:0 15px;height:36px;font-weight:600;border-radius:8px}
+#importOpen:hover,#useGeometry:hover{background:#3346bb}
+#engineStatus{color:#586780;max-width:270px;white-space:normal;line-height:1.4}
+#engineStatus.error{color:#ab381f;max-height:44px;overflow:auto}
+#jump-local{overflow-wrap:anywhere}
+#change{max-width:195px}
+.guideLink{display:block;padding:18px 8px 2px;margin-top:15px;border-top:1px solid #e4e7ef;font-size:14px}
+#importBox{width:min(500px,92vw);max-height:90vh;box-sizing:border-box;border:none;padding:26px;border-radius:18px;box-shadow:0 26px 100px #0e162c42;color:#182034}
+#importBox::backdrop{background:#0a142553;backdrop-filter:blur(5px)}
+#importBox h2{font-size:22px;margin:0 0 12px}
+#importBox p{font-size:14px;line-height:1.7;color:#546079;margin:14px 0}
+#importBox form{float:right}
+#importBox form button{font-size:22px;border:none}
+#dropArea{cursor:pointer;text-align:center;display:grid;gap:8px;border:1px dashed #8b9ee6;padding:26px 12px;background:#f6f8ff;border-radius:12px;overflow-wrap:anywhere}
+#dropArea:hover{background:#ecf0ff}
+#dropArea small{color:#52617a}
+#importInfo{margin:16px 0;font-size:14px;overflow-wrap:anywhere;line-height:1.8;max-height:180px;overflow:auto;font-variant-numeric:tabular-nums}
+#useGeometry{width:100%;height:42px}
+#useGeometry:disabled{opacity:.45}
+.hdr{flex-wrap:wrap;height:auto;min-height:60px}
+.stage{background:radial-gradient(ellipse at 48% 50%,#273952,#101725);border-color:#233249}
+.stage .tools-top :is(button,select):not(.on),.stage .caption{background:#1b2840e6;border-color:#ffffff2b;color:#edf4ff;color-scheme:dark}
+.stage .tools-top button:not(.on):hover{background:#3d5376}
+.stage .tools-top select option{background:#19243a}
+.stage .caption{font-size:12px;color:#ced9ec}
+.stage-grid.split .vp:first-child{border-color:#ffffff38}
+#engineStatus:empty{display:none}
+@media(max-width:660px){.stage .caption{display:none}.tools-top{gap:3px}.stage .tools-top :is(button,select){font-size:11px;padding:4px}.stage{height:490px}.stage-grid{top:38px;bottom:30px}}
+@media(max-width:850px){.hdr{padding:8px!important;gap:6px!important}#engineStatus{font-size:11px}#importOpen{padding:0 9px}#change{max-width:145px}}

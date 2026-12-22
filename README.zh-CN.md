@@ -11,6 +11,8 @@
 </p>
 
 <p align="center">
+  <b><a href="https://chosenx-gpu.github.io/ParaTurbo/?lang=zh">打开在线设计 ↗</a></b> ·
+  <a href="https://chosenx-gpu.github.io/ParaTurbo/formats.html?lang=zh">几何导入规范</a> ·
   <a href="README.md">English</a> ·
   <a href="docs/getting-started.md">快速开始</a> ·
   <a href="examples/README.md">教学案例</a> ·
@@ -91,6 +93,8 @@ pip install "paraturbo[notebook]"
 在展台点击 **Notebook** 下载案例，再到下载目录运行 `python -m jupyterlab`。源码中的 [ParaTurbo.html](ParaTurbo.html) 可离线预览。实时改型、优化与导出需要启动本机 Python 服务。
 
 ## 使用自己的几何
+
+在[在线展台](https://chosenx-gpu.github.io/ParaTurbo/?lang=zh)点击「导入几何」，选择 SECTIONAL 格式的 geomTurbo，或选择含 `geometry.toml`、`hub.csv`、`shroud.csv` 和各叶排 CSV 的 ZIP。[查看完整格式、单位及示例包](https://chosenx-gpu.github.io/ParaTurbo/formats.html?lang=zh)。文件在本机浏览器内读取。第一次改型会加载 Python 运行时。
 
 按[几何规范](docs/geometry.md)准备轮毂、机匣及各叶排的 CSV 文件。定义[展向控制规律](docs/parameterization.md)，检查[间隙与干涉](docs/constraints.md)，再[保存设计或导出 geomTurbo 与 STEP](docs/interoperability.md)。
 

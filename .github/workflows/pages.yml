@@ -1,0 +1,38 @@
+name: ParaTurbo web
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "src/**", "data/**", "examples/**", "ParaTurbo.html", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python web/build.py _site
+      - name: Fetch the pinned WebAssembly runtime
+        run: |
+          mkdir _site/runtime
+          while read -r digest file; do
+            curl -fsSL --retry 3 "https://cdn.jsdelivr.net/pyodide/v0.29.3/full/$file" -o "_site/runtime/$file"
+          done < web/runtime.sha256
+          cd _site/runtime
+          sha256sum --strict -c ../../web/runtime.sha256
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - uses: actions/deploy-pages@v4
+        id: deployment

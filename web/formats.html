@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ParaTurbo · 几何导入 / Geometry input</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.75 system-ui,"Microsoft Yahei",sans-serif;margin:0;color:#172138;background:#f9faff}main,nav{max-width:880px;margin:auto;padding:20px 26px}nav{display:flex;align-items:center;gap:22px;border-bottom:1px solid #dde2ec}a{color:#304bc7;text-underline-offset:4px}nav a{font-weight:650;text-decoration:none}button{margin-left:auto;background:white;border:1px solid #ccd2df;border-radius:8px;padding:8px 14px;cursor:pointer}h1{font-size:clamp(32px,6vw,48px);line-height:1.16;letter-spacing:-.03em}h2{margin-top:42px;border-top:1px solid #dce2ee;padding-top:24px;line-height:1.3}pre{padding:20px;border-radius:12px;overflow:auto;background:#132038;color:#deebff;font:14px/1.65 Consolas,monospace}code{color:#394f95}p{margin:12px 0}main{padding-bottom:90px}.en,html[lang=en] .zh{display:none}html[lang=en] .en{display:block}.download{display:inline-block;padding:9px 18px;border-radius:9px;background:#4055d2;color:white;font-weight:600;text-decoration:none;margin:4px 8px 4px 0}
+</style>
+</head>
+<body>
+<nav><a href="./">← ParaTurbo</a><button id="switch">English</button></nav>
+<main>
+<section class="zh"><h1>导入自己的叶片</h1>
+<p>第一次使用，建议先下载 Rotor 67 示例。回到展台，点击「导入几何」，直接拖入 ZIP，检查叶排、周期数、叶身数和转速后点击「进入设计」。文件只在本机浏览器内读取。刷新页面前请保存设计，保留原始几何。</p>
+<a class="download" href="rotor67.zip" download>下载 Rotor 67 模板</a><a href="nasa_hecc.zip" download>HECC 主叶片与分流叶片 ↗</a>
+<h2>01　已有 geomTurbo 文件</h2>
+<p>选择一个文本格式的 <code>.geomTurbo</code>。需有 CHANNEL 轮毂和机匣、nirow 叶排、正整数 PERIODICITY。每个叶身都要包含 pressure 和 suction 两侧的 SECTIONAL 截面，采用 XYZ 笛卡尔坐标。对应截面从根部到尖部，两侧都按前缘到尾缘排列。</p>
+<p>轴线通过原点并沿 +Z。缩放到米的系数为 UNITS-FACTOR 乘 SCALE-GEOMETRY-FACTOR，后者默认 1。毫米输入可设 UNITS-FACTOR 0.001。ROTATION_SPEED 使用有符号 rpm；缺失值显示为 —，不能据此当作静叶。</p>
+<h2>02　从 CSV 构建 ZIP</h2>
+<p>使用 UTF-8、英文逗号、小数点和下列精确列名。文件可全部位于 ZIP 根目录或同一子目录。只允许一个 geometry.toml，每个叶排一张 CSV，文件名与叶排 id 完全一致。不要把 Excel 文件改名为 CSV。</p></section>
+<section class="en"><h1>Import your own blade</h1>
+<p>Download Rotor 67 first. In the viewer select Import, drop the ZIP, check the rows, sector counts, bodies and speeds, then select Open design. Files stay in this browser. Save your design before reloading and keep the original geometry.</p>
+<a class="download" href="rotor67.zip" download>Rotor 67 template</a><a href="nasa_hecc.zip" download>HECC with splitters ↗</a>
+<h2>01　Existing geomTurbo file</h2>
+<p>Choose one text <code>.geomTurbo</code> with CHANNEL hub and shroud, nirow rows and positive integer PERIODICITY. Each body needs pressure and suction SECTIONAL records with Cartesian XYZ coordinates. Order sections from root to tip and both sides from leading to trailing edge.</p>
+<p>Use +Z through the origin. The conversion to metres is UNITS-FACTOR times SCALE-GEOMETRY-FACTOR (default 1 for the latter). For millimetres use UNITS-FACTOR 0.001. ROTATION_SPEED is signed rpm. A missing speed appears as — and does not mean stationary.</p>
+<h2>02　A ZIP of CSV files</h2>
+<p>Use UTF-8, commas, decimal points and the exact headers below. Store files together at the root or within one folder. Include exactly one geometry.toml and one CSV per row. Match the row ID and filename, including case. Export spreadsheets as CSV before packing.</p></section>
+<pre>rotor67.zip
+├── geometry.toml
+├── hub.csv
+├── shroud.csv
+└── Rotor67.csv</pre>
+<h3>hub.csv · shroud.csv</h3>
+<pre>segment_id,point_id,z,r
+0,0,-0.1805981,0.0916263
+0,1,-0.176,0.0917</pre>
+<p class="zh">上例仅示意格式。z 为轴向位置，r 为半径，单位均为米。段号和段内点号从 0 开始，按流道走向排列，不能按 z 重新排序。每段点数与 [[hub]] 或 [[shroud]] 的 count 一致。</p>
+<p class="en">Illustrative rows only. Axial z and radius r are in metres. Start segments and points within each segment at zero. Keep traversal order even if z reverses. Match count in each [[hub]] or [[shroud]] entry.</p>
+<h3>Rotor67.csv</h3>
+<pre>body_id,section_id,side,point_id,x,y,z
+b0,0,pressure,0,0.0956256791936163,0.000636876439802867,0.0
+b0,0,pressure,1,…</pre>
+<p class="zh">以上为片段，不要复制省略号。按叶身、截面、叶面、点依次分组。每个截面先写全部 pressure 点，再写全部 suction 点；每侧点号从 0 开始。第一个叶身为 b0，分流叶片另列 b1。两侧截面数一致，点数可不同。x、y、z 单位均为米，坐标右手系。</p>
+<p class="en">Excerpt only. Do not copy the ellipsis. Group by body, section, side, point. Within each section write all pressure points first, then all suction points. Restart point IDs at zero per side. Use b0 for the first body and b1 for a splitter. Match section counts across sides. Point counts may differ. Use right-handed Cartesian coordinates in metres.</p>
+<h3>geometry.toml</h3>
+<section class="zh"><p>从完整模板修改，不要只创建表头。保留 schema、length_unit、axis、handedness 和 origin_m。[[rows]] 的 periodicity 是重复扇区数，不能把主叶片与分流叶片数量相加。[[rows.bodies]] 的 pressure_counts 和 suction_counts 逐截面记录实际点数。间隙字段用米，不能把 CAD 延伸量当成物理间隙。</p>
+<p>静叶设 omega_z_rad_s = 0.0。共轴转子引用同一 shaft，轴表中填有符号 rpm，勿同时填写该行角速度。站在 +Z 端朝原点看，逆时针为正。</p>
+<h2>03　校验、保存与导出</h2>
+<p>下载的完整包还含 SHA256SUMS 和 source/。原样使用请保留它们。创建自己的新几何时，只打包上图所示的清单和 CSV，更新 id、计数、工况，去掉旧 origin_sha256 和旧校验文件。保留 SHA256SUMS 时会严格核对文件字节。</p>
+<p>单个文件和 ZIP 解压总量各限 64 MiB，归档最多 256 项。当前不接受 STEP、STL、单张 CSV、任意点云或外部脚本。设计 JSON 只存改型，请先重新导入同一几何，再用「打开设计」。</p>
+<p>复杂端壁、多叶身或两端延伸量不同的几何，导出 geomTurbo 通常需要配套的原始模板。优先导入原始 geomTurbo，或保留完整匹配的 source/。STEP 为所选单叶身的拟合实体。导出前请检查周期接触和间隙，采样通过不代表已证明连续无干涉。</p></section>
+<section class="en"><p>Edit the complete template. Retain schema, length_unit, axis, handedness and origin_m. The periodicity of each [[rows]] is the number of repeated sectors, not the sum of main and splitter blades. For each [[rows.bodies]] set pressure_counts and suction_counts to the actual point counts per section. Enter physical gaps in metres, separately from CAD extensions.</p>
+<p>Use omega_z_rad_s = 0.0 for stationary rows. Shared rotors reference a shaft with signed rpm instead of specifying separate angular velocities. Counterclockwise is positive when viewed from +Z toward the origin.</p>
+<h2>03　Validation and export</h2>
+<p>Keep SHA256SUMS and source/ with the unchanged example. For new geometry, pack only the manifest and CSV files shown above. Update IDs, counts and motion. Omit the old origin_sha256 and old checksums. If SHA256SUMS is present, every byte is verified.</p>
+<p>Limit 64 MiB for the input and uncompressed archive, 256 entries. STEP, STL, individual CSVs, arbitrary point clouds and scripts are not import formats. A saved JSON is a recipe. Reimport the same geometry before opening it.</p>
+<p>Complex walls, multiple bodies or unequal extensions generally need the matching source template for geomTurbo export. Import the original geomTurbo or keep the matching source/ directory. STEP exports one fitted blade solid. Inspect contact and gap results. A sampled pass cannot certify continuous clearance.</p></section>
+<a href="./">← ParaTurbo</a>
+</main>
+<script>
+const toggle=document.querySelector('#switch');
+function show(en){document.documentElement.lang=en?'en':'zh-CN';toggle.textContent=en?'中文':'English'}
+show(new URLSearchParams(location.search).get('lang')==='en'||localStorage.getItem('paraturbo-language')==='en');
+toggle.onclick=()=>show(document.documentElement.lang!=='en');
+</script></body></html>

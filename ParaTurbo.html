@@ -962,7 +962,7 @@
           const S = g.length, Ch = g[0][0].length;
           const mg = g.map((sr) => sr.map((side) => side.map(xform)));
           const baseCol = idx === 0
-            ? [0.22, 0.44, 0.72]
+            ? (window.browserEngine ? [0.55, 0.79, 1.0] : [0.22, 0.44, 0.72])
             : (idx % 2 ? [0.46, 0.62, 0.74] : [0.52, 0.60, 0.70]);
           const useField = idx === 0 && colorFn;
           for (let i = 1; i < S; i++) {
@@ -1209,7 +1209,7 @@
       const physUnits = ["%c", "%c", "°", "%t", "%c", "%c", "%c", "%c", "%c", "%c"];
       const labels = ["前掠", "弯曲", "扭转", "厚度", "中弧线", "凸起", "前缘", "尾缘", "FFD", "交叉项"];
       const varKeys = ["sweep", "lean", "twist", "thickness", "camber", "bump", "leading", "trailing", "ffd", "cross"];
-      const online = location.protocol === "http:";
+      const online = !!window.browserEngine || location.protocol === "http:";
       const serverUrl = "http://127.0.0.1:18968/";
 
       let active = names[0];
@@ -1240,11 +1240,13 @@
       /* Persist per machine/body in localStorage */
       function storageKey() { return "paraturbo_v2_" + active + "_" + $("body").value; }
       function persistState() {
+        if (active === "local") return;
         try {
           localStorage.setItem(storageKey(), JSON.stringify({ x: designValues, locked, schemes }));
         } catch (_) {}
       }
       function restoreState() {
+        if (active === "local") return null;
         try {
           const raw = localStorage.getItem(storageKey());
           if (!raw) return null;
@@ -1658,6 +1660,7 @@
         $("message").classList.toggle("bad", bad);
       }
       async function post(path, payload) {
+        if (window.browserEngine) return browserEngine.run(path, payload);
         const res = await fetch("/" + path, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1778,7 +1781,7 @@
             const v = await post("sample", p);
             if (id !== version) return;
             current = v; live = v;
-            draw(); renderMetrics(v); renderGradients();
+            renderMetrics(v); draw(); renderGradients();
             for (const n of ["solve", "gradientFile", "save"]) $(n).disabled = false;
             message(v.contact ? "检测到接触，请调整参数" : "已同步 · 13×33 采样与周期检查完成");
           } catch (e) {
@@ -1905,7 +1908,8 @@
       $("file").onchange = async (e) => {
         try {
           const r = JSON.parse(await e.target.files[0].text());
-          const k = r.spec.case, key = Object.keys(r.spec.bindings)[0];
+          const k = active === "local" ? "local" : r.spec.case;
+          const key = Object.keys(r.spec.bindings)[0];
           const [row, b] = key.split("/");
           const p = {
             name: k,
@@ -1998,6 +2002,10 @@
         $("filelinks").innerHTML = l.files.map((n) => `<a href="${online ? "./" : "./data/"}${active}/${n}">${n}</a>`).join("");
         $("csv").href = online ? "#assets" : `${online ? "./" : "./data/"}${active}/`;
         $("book").href = l.path;
+        if (window.browserEngine) {
+          browserEngine.select(active);
+          if (active === "local") editing = true;
+        }
         for (const name of names) $("jump-" + name).classList.toggle("on", name === active);
         $("prev").disabled = i === 0;
         $("next").disabled = i === names.length - 1;
@@ -2016,9 +2024,12 @@
         $("lessonMode").classList.toggle("chosen", !flag);
         for (const n of ["save", "load", "export", "exportStep", "undoBtn", "redoBtn"]) $(n).hidden = !flag;
         const key = $("body").value;
+        if (!flag && active === "local") { location.hash = names[0]; return; }
         if (!flag) { live = null; customLive = null; openLesson(); return; }
         $("heading").textContent = D.names[active] + " · 参数设计";
-        $("lessonName").textContent = "参数作用于当前选中叶身 · 跨切换与刷新自动保留";
+        $("lessonName").textContent = active === "local"
+          ? "Local · " + $("change").selectedOptions[0].textContent
+          : "参数作用于当前选中叶身 · 跨切换与刷新自动保留";
         $("body").replaceChildren();
         for (const [rId, , bodies] of D.lessons[active].geometry.rows) {
           bodies.forEach((_, j) => $("body").add(new Option(rId + " · " + (j ? "分流叶片 " + j : "主叶片"), rId + "/b" + j)));
@@ -2048,6 +2059,32 @@
         };
       });
 
+      if (window.browserEngine) {
+        browserEngine.mount((model) => {
+          const {geometry, rpm} = model;
+          if (!names.includes("local")) {
+            names.push("local");
+            D.names.local = "Local";
+            $("change").add(new Option("Local", "local"));
+            const link = document.createElement("a");
+            link.className = "item"; link.id = "jump-local"; link.href = "#local";
+            link.textContent = "Local";
+            $("list").prepend(link);
+          }
+          D.geometry.local = geometry;
+          speeds.local = rpm;
+          D.lessons.local = {geometry, rows:geometry.rows.length, title:"Local",
+            mesh:{}, base:{}, neighbors:{}, parameters:{}, files:[], path:""};
+          for (const key of savedPoints.keys()) if (key.startsWith("local/")) savedPoints.delete(key);
+          locked = Array(10).fill(false);
+          undoStack = []; redoStack = [];
+          for (const scheme of Object.values(schemes)) scheme.fill(0);
+          $("change").querySelector('option[value="local"]').textContent = model.label;
+          $("jump-local").textContent = model.label;
+          history.replaceState(null, "", "#local");
+          openLesson();
+        });
+      }
       window.onhashchange = openLesson;
       window.onresize = draw;
       openLesson();
@@ -2056,7 +2093,8 @@
         $("book").textContent = "Notebook";
         $("serverState").classList.add("live");
         $("serverState").innerHTML = "<i></i><span>本机计算</span>";
-        setMode(true);
+        if (!window.browserEngine) setMode(true);
+        else browserEngine.idle();
       } else {
         $("startup").hidden = false;
         const marker = new Image();

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -323,7 +324,7 @@ def export_physical(strip, x, path, *, template=None, gap_tolerance_m=None):
             peak,
             len(u),
         )
-        if os.name == "nt":
+        if os.name == "nt" or sys.platform == "emscripten":
             os.rename(staged, dest)
         else:
             os.link(staged, dest)

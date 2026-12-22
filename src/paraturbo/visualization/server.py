@@ -4,9 +4,7 @@
 import base64
 import json
 import tempfile
-import webbrowser
 from functools import lru_cache
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
@@ -47,9 +45,10 @@ def _wall_points(segs):
 class Viewer:
     """Keep the catalog and bounded geometry caches local to the application."""
 
-    def __init__(self, root=None):
-        self.catalog = Catalog(root)
-        self.machine = lru_cache(maxsize=4)(self.catalog.read)
+    def __init__(self, root=None, *, machines=None):
+        self.catalog = Catalog(root) if machines is None else machines
+        self.machine = (lru_cache(maxsize=4)(self.catalog.read) if machines is None
+                        else machines.__getitem__)
         self.strip = lru_cache(maxsize=8)(self._strip)
 
     def _strip(self, name, row, body):
@@ -184,7 +183,7 @@ class Viewer:
                 result = problem.solve(start, objective=curvature_smoothness_functional)
             else:
                 result = problem.solve(start)
-            full_x = x.copy()
+            full_x = x.copy() if fixed else result.x.copy()
             if fixed:
                 for i, vname in enumerate(active_f.design.names):
                     full_x[list(d.names).index(vname)] = float(result.x[i])
@@ -227,7 +226,7 @@ class Viewer:
             skin = f(x).skin()
             solid = Solid.approximate(skin, end_cap="cylindrical")
             with tempfile.TemporaryDirectory() as folder:
-                p = write_step(solid, Path(folder) / "blade.step")
+                p = write_step(solid, Path(folder) / "blade.step", overwrite=True)
                 raw = p.read_bytes()
             return {
                 "file": base64.b64encode(raw).decode(),
@@ -306,6 +305,8 @@ class Viewer:
 
 def create_server(root=None, port=0):
     """Bind to IPv4 loopback. Use port zero to let the OS choose a port."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
     app = Viewer(root)
     public = Viewer() if root else app
     folder = data_path("rotor67/geometry.toml").parent.parent
@@ -415,6 +416,8 @@ def launch(args):
         url = f"http://127.0.0.1:{server.server_port}/"
         print(url, flush=True)
         if not args.no_browser:
+            import webbrowser
+
             webbrowser.open(url)
         try:
             server.serve_forever()
