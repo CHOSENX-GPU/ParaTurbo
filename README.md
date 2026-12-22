@@ -4,6 +4,10 @@
 
 ParaTurbo edits the geometry of axial and centrifugal machines. Change a blade, measure the displacement and pass derivatives to an optimizer. The six examples cover 35 blade rows and 37 blade bodies.
 
+[![ParaTurbo film preview showing blade sweep, shape sensitivity and splitter blades](docs/assets/silk-preview.webp)](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)
+
+**[Download the 4K film](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)** · 60 seconds · MP4 · 190 MB
+
 See [data provenance](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/provenance.md).
 
 ```sh

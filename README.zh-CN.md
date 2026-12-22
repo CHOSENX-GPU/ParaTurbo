@@ -4,6 +4,10 @@
 
 在六套真实构型上学习叶片改型、几何约束与梯度优化。[数据来源](docs/provenance.md)。
 
+[![ParaTurbo 宣传片预览，展示叶尖前掠、形状灵敏度和分流叶片](docs/assets/silk-preview.webp)](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)
+
+**[下载 4K 宣传片](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)** · 60 秒 · 英文 · MP4 · 190 MB
+
 使用 Python 3.11 或更高版本，在终端执行
 
 ```sh
