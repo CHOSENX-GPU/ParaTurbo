@@ -1,36 +1,97 @@
-![ParaTurbo](docs/assets/hero-banner-zh.svg)
+<p align="center">
+  <a href="https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4"><img src="docs/assets/paraturbo.webp" width="100%" alt="ParaTurbo · 叶轮机械叶片参数化设计"></a>
+</p>
 
-[English](README.md) · [几何格式](docs/geometry.md) · [Python 接口](docs/api.md)
+<h3 align="center">用 Python 设计叶轮机械叶片，计算每个叶面点随参数的变化。</h3>
 
-在六套真实构型上学习叶片改型、几何约束与梯度优化。[数据来源](docs/provenance.md)。
+<p align="center">
+  <a href="https://pypi.org/project/paraturbo/"><img alt="PyPI" src="https://img.shields.io/pypi/v/paraturbo?color=5166ff&amp;label=PyPI"></a>
+  <a href="https://pypi.org/project/paraturbo/"><img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155"></a>
+  <a href="https://github.com/CHOSENX-GPU/ParaTurbo/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/CHOSENX-GPU/ParaTurbo/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+</p>
 
-[![ParaTurbo 宣传片预览，展示叶尖前掠、形状灵敏度和分流叶片](docs/assets/silk-preview.webp)](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)
-
-**[下载 4K 宣传片](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)** · 60 秒 · 英文 · MP4 · 190 MB
-
-使用 Python 3.11 或更高版本，在终端执行
+<p align="center">
+  <a href="README.md">English</a> ·
+  <a href="docs/getting-started.md">快速开始</a> ·
+  <a href="examples/README.md">教学案例</a> ·
+  <a href="docs/api.md">Python API</a> ·
+  <a href="https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4">下载 4K 宣传片 ↗</a>
+</p>
 
 ```sh
 pip install paraturbo
 python -m paraturbo view
 ```
 
-也可下载 [GitHub Release](https://github.com/CHOSENX-GPU/ParaTurbo/releases/tag/v1.0.0) 的 wheel 安装。[安装说明](docs/getting-started.md)
+[![叶尖前掠 · 从片头到叶尖前缘向上游移动 0.645 mm](docs/assets/tip-sweep.gif)](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)
 
-先选构型，在参数设计中调整前掠，观察叶尖位移和截面差异。检查间隙后导出 geomTurbo，回读误差见界面。双击 [ParaTurbo.html](ParaTurbo.html) 可以离线浏览预计算结果。
+**叶尖前掠**　观察叶尖前缘相对原型的轴向位移。片中演示值为 **0.645 mm**。
 
-运行 `pip install "paraturbo[notebook]"` 安装教学依赖。在展台选择构型，点击 **Notebook** 下载教程，在下载目录运行 `python -m jupyterlab`。建议从 Stage 35 的原型与改型对照开始，再读 Rotor 67 的梯度推导。
+在本机展台选择 **Rotor 67 → 参数设计**，把**前掠**设为 **0.4%**、**扭转**设为 **−0.2°**。切换到位移云图，从叶根向叶尖拖动叶高滑块，观察改型截面从哪里开始偏离原型。
 
-[PyPI 项目页](https://pypi.org/project/paraturbo/) · 复现本版请使用 `pip install paraturbo==1.0.0`。
+<details>
+<summary>展开查看 Rotor 67 位移云图与截面对比</summary>
 
-| Machine | Notebook |
+![本机展台中的 Rotor 67，选中叶片按位移着色](docs/assets/rotor67-design-zh.jpg)
+
+</details>
+
+## Rotor 67 · 计算前掠与扭转的联合作用
+
+这个独立算例将 0.4% 前掠与 −0.2° 扭转叠加。正前掠使叶尖向上游移动，幅值以局部子午弦长的百分比表示，扭转角以度为单位。
+
+```python
+import numpy as np
+import paraturbo as pt
+
+machine = pt.read("rotor67")
+design = pt.Design.standard(machine)
+x = design.pack(sweep=0.4, twist=-0.2)
+strip = design.physical(span=13, chord=33)
+
+delta = strip(x).xyz - strip(0 * x).xyz
+distance_mm = 1000 * np.linalg.norm(delta, axis=-1)
+print(f"{distance_mm.max():.3f} mm")  # 0.319 mm
+```
+
+**0.319 mm** 是压力面和吸力面上 858 个采样点中的最大位移。增加 `span` 和 `chord`，可以检查采样密度对这个估计值的影响。
+
+<details>
+<summary><b>计算位移目标对十个设计变量的梯度</b></summary>
+
+优化时可用均方位移作为目标，单位为 mm²。通过向量与雅可比矩阵的乘积，将坐标导数传回设计变量。
+
+```python
+loss = np.mean(distance_mm**2)
+gradient = strip(x).vjp(2e6 * delta / distance_mm.size)
+print(loss, gradient.shape)
+```
+
+在 [Rotor 67 教程](examples/03_rotor67_gradient.ipynb) 中用有限差分复核梯度，再反求目标叶面。
+
+</details>
+
+## 六套构型，六个设计问题
+
+安装包内含 **35 个叶排、37 个叶身**。点击构型查看几何与工况，点击右侧课题打开 Notebook。
+
+| 构型与数据 | 教学案例 |
 |---|---|
-| [Stage 35](data/stage35/README.md) | [Blade design](examples/01_stage35_design.ipynb) |
-| [Rotor 37](data/rotor37/README.md) | [Section controls](examples/02_rotor37_section.ipynb) |
-| [Rotor 67](data/rotor67/README.md) | [Shape derivatives](examples/03_rotor67_gradient.ipynb) |
-| [NASA HECC](data/nasa_hecc/README.md) | [Splitter clearance](examples/04_hecc_splitter.ipynb) |
-| [NASA 74A](data/nasa_74a/README.md) | [Shared twist](examples/05_nasa74a_multistage.ipynb) |
-| [GE E³](data/ge_e3/README.md) | [Surrogate optimization](examples/06_ge_e3_surrogate.ipynb) |
+| [Stage 35](data/stage35/README.md) | [转子叶尖前掠与静子弯曲](examples/01_stage35_design.ipynb) |
+| [Rotor 37](data/rotor37/README.md) | [比较三种截面参数化方法](examples/02_rotor37_section.ipynb) |
+| [Rotor 67](data/rotor67/README.md) | [用形状梯度反求目标叶面](examples/03_rotor67_gradient.ipynb) |
+| [NASA HECC](data/nasa_hecc/README.md) | [检查主叶片与分流叶片的间隙](examples/04_hecc_splitter.ipynb) |
+| [NASA 74A](data/nasa_74a/README.md) | [用一个变量控制三级转子的扭转](examples/05_nasa74a_multistage.ipynb) |
+| [GE E³](data/ge_e3/README.md) | [训练代理模型并复核预测几何](examples/06_ge_e3_surrogate.ipynb) |
 
+```sh
+pip install "paraturbo[notebook]"
+```
 
-![Rotor 67 整环与单叶位移](docs/assets/rotor67-design-zh.jpg)
+在展台点击 **Notebook** 下载案例，再到下载目录运行 `python -m jupyterlab`。源码中的 [ParaTurbo.html](ParaTurbo.html) 可离线预览。实时改型、优化与导出需要启动本机 Python 服务。
+
+## 使用自己的几何
+
+按[几何规范](docs/geometry.md)准备轮毂、机匣及各叶排的 CSV 文件。定义[展向控制规律](docs/parameterization.md)，检查[间隙与干涉](docs/constraints.md)，再[保存设计或导出 geomTurbo 与 STEP](docs/interoperability.md)。
+
+[形状导数](docs/derivatives.md) · [优化设计](docs/optimization.md) · [数据来源](docs/provenance.md) · [引用](CITATION.cff) · [参与开发](CONTRIBUTING.md) · [License](LICENSE) · [Notices](NOTICE)

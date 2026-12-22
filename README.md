@@ -1,50 +1,97 @@
-![ParaTurbo](https://github.com/CHOSENX-GPU/ParaTurbo/raw/v1.0.0/docs/assets/hero-banner.svg)
+<p align="center">
+  <a href="https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4"><img src="docs/assets/paraturbo.webp" width="100%" alt="ParaTurbo · Parametric turbomachinery blade design"></a>
+</p>
 
-[中文](https://github.com/CHOSENX-GPU/ParaTurbo/blob/main/README.zh-CN.md) · [Install](https://github.com/CHOSENX-GPU/ParaTurbo/blob/main/docs/getting-started.md) · [Python API](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/api.md) · [Tutorials](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/README.md)
+<h3 align="center">Design turbomachinery blades in Python. Compute how every surface point moves.</h3>
 
-ParaTurbo edits the geometry of axial and centrifugal machines. Change a blade, measure the displacement and pass derivatives to an optimizer. The six examples cover 35 blade rows and 37 blade bodies.
+<p align="center">
+  <a href="https://pypi.org/project/paraturbo/"><img alt="PyPI" src="https://img.shields.io/pypi/v/paraturbo?color=5166ff&amp;label=PyPI"></a>
+  <a href="https://pypi.org/project/paraturbo/"><img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155"></a>
+  <a href="https://github.com/CHOSENX-GPU/ParaTurbo/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/CHOSENX-GPU/ParaTurbo/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+</p>
 
-[![ParaTurbo film preview showing blade sweep, shape sensitivity and splitter blades](docs/assets/silk-preview.webp)](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)
-
-**[Download the 4K film](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)** · 60 seconds · MP4 · 190 MB
-
-See [data provenance](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/provenance.md).
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="docs/getting-started.md">Quickstart</a> ·
+  <a href="examples/README.md">Notebooks</a> ·
+  <a href="docs/api.md">Python API</a> ·
+  <a href="https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4">Download the 4K film ↗</a>
+</p>
 
 ```sh
 pip install paraturbo
 python -m paraturbo view
 ```
 
-Requires Python 3.11 or later. [PyPI](https://pypi.org/project/paraturbo/) · [GitHub Releases](https://github.com/CHOSENX-GPU/ParaTurbo/releases/tag/v1.0.0)
+[![Tip sweep · The leading edge moves 0.645 mm upstream at the tip](docs/assets/tip-sweep.gif)](https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/ParaTurbo-Silk-4K.mp4)
 
-For the six tutorials, install `pip install "paraturbo[notebook]"`. Pick a machine in the viewer, click **Notebook** and open the downloaded file with `python -m jupyterlab`.
+**Tip sweep**　Watch the leading edge move **0.645 mm** upstream at the tip.
 
-In the source tree, open [ParaTurbo.html](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/ParaTurbo.html) for offline previews. Use the command above for live edits, derivatives, optimization and verified export.
+Open **Rotor 67 → Design** in the local viewer. Set **Sweep** to **0.4%** and **Twist** to **−0.2°**. Switch to the displacement map, then drag the span slider from hub to tip to see where the section departs from the baseline.
 
-![Rotor 67 displacement in the browser](https://github.com/CHOSENX-GPU/ParaTurbo/raw/v1.0.0/docs/assets/rotor67-design.jpg)
+<details>
+<summary>View the Rotor 67 displacement map and section comparison</summary>
 
-## First edit
+![Rotor 67 in the local viewer, with the selected blade colored by displacement](docs/assets/rotor67-design.jpg)
+
+</details>
+
+## Rotor 67 · Measure a combined sweep and twist
+
+In this separate example, combine 0.4% sweep with −0.2° twist. Positive sweep moves the tip upstream by a fraction of the local meridional chord. The twist angle is in degrees.
 
 ```python
+import numpy as np
 import paraturbo as pt
 
 machine = pt.read("rotor67")
 design = pt.Design.standard(machine)
 x = design.pack(sweep=0.4, twist=-0.2)
 strip = design.physical(span=13, chord=33)
-print(strip(x).xyz.shape, strip.check(x).contacts)
+
+delta = strip(x).xyz - strip(0 * x).xyz
+distance_mm = 1000 * np.linalg.norm(delta, axis=-1)
+print(f"{distance_mm.max():.3f} mm")  # 0.319 mm
 ```
 
-| Machine | Notebook |
+**0.319 mm** is the largest displacement among 858 sampled points on the pressure and suction surfaces. Increase `span` and `chord` to check how the estimate changes with resolution.
+
+<details>
+<summary><b>Differentiate the displacement with respect to all ten controls</b></summary>
+
+For optimization, use the mean squared displacement in mm². A vector–Jacobian product maps the coordinate derivatives back to the design variables.
+
+```python
+loss = np.mean(distance_mm**2)
+gradient = strip(x).vjp(2e6 * delta / distance_mm.size)
+print(loss, gradient.shape)
+```
+
+Follow the [Rotor 67 notebook](examples/03_rotor67_gradient.ipynb) to check the gradient against finite differences and recover a target blade.
+
+</details>
+
+## Six machines, six design problems
+
+The wheel includes **35 blade rows and 37 blade bodies**. Click a machine for its geometry or open a notebook to work through a design problem.
+
+| Geometry | Notebook |
 |---|---|
-| [Stage 35](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/stage35/README.md) | [Blade design](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/01_stage35_design.ipynb) |
-| [Rotor 37](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/rotor37/README.md) | [Section controls](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/02_rotor37_section.ipynb) |
-| [Rotor 67](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/rotor67/README.md) | [Shape derivatives](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/03_rotor67_gradient.ipynb) |
-| [NASA HECC](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/nasa_hecc/README.md) | [Splitter clearance](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/04_hecc_splitter.ipynb) |
-| [NASA 74A](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/nasa_74a/README.md) | [Shared twist](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/05_nasa74a_multistage.ipynb) |
-| [GE E³](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/ge_e3/README.md) | [Surrogate optimization](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/06_ge_e3_surrogate.ipynb) |
+| [Stage 35](data/stage35/README.md) | [Sweep the rotor tip and bow the stator](examples/01_stage35_design.ipynb) |
+| [Rotor 37](data/rotor37/README.md) | [Compare three ways to control a blade section](examples/02_rotor37_section.ipynb) |
+| [Rotor 67](data/rotor67/README.md) | [Recover a target surface from its shape gradients](examples/03_rotor67_gradient.ipynb) |
+| [NASA HECC](data/nasa_hecc/README.md) | [Check clearance between main and splitter blades](examples/04_hecc_splitter.ipynb) |
+| [NASA 74A](data/nasa_74a/README.md) | [Control three rotors with one twist variable](examples/05_nasa74a_multistage.ipynb) |
+| [GE E³](data/ge_e3/README.md) | [Fit a surrogate and check its predicted geometry](examples/06_ge_e3_surrogate.ipynb) |
 
+```sh
+pip install "paraturbo[notebook]"
+```
 
-[Geometry](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/geometry.md) · [Parameters](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/parameterization.md) · [Constraints](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/constraints.md) · [Derivatives](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/derivatives.md) · [Optimization](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/optimization.md) · [Exchange](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/interoperability.md)
+Click **Notebook** in the viewer, then run `python -m jupyterlab` in the download folder. For offline previews, open [ParaTurbo.html](ParaTurbo.html) from the source tree. Live editing, optimization and export use the local Python server.
 
-See [contributing](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/CONTRIBUTING.md), [license](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/LICENSE), [notices](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/NOTICE) and [citation](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/CITATION.cff).
+## Bring your own geometry
+
+Start with [hub, shroud and blade-row CSV files](docs/geometry.md). Define [spanwise controls](docs/parameterization.md), check [clearance and contact](docs/constraints.md), then [save the design or export geomTurbo and STEP](docs/interoperability.md).
+
+[Shape derivatives](docs/derivatives.md) · [Optimization](docs/optimization.md) · [Data sources](docs/provenance.md) · [Cite](CITATION.cff) · [Contribute](CONTRIBUTING.md) · [License](LICENSE) · [Notices](NOTICE)
