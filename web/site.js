@@ -77,7 +77,19 @@ window.browserEngine = (() => {
         info.append(item);
       }
       el('useGeometry').disabled=false;
-    }catch(err){if(file===f)info.textContent=err.message;}
+    }catch(err){
+      if(file!==f)return;
+      const tips=[
+        [/BadZipFile|not a zip/i, '无法读取 ZIP，请重新压缩几何文件夹。','Invalid ZIP. Compress the geometry folder again.'],
+        [/checksum|SHA-256/i, '校验值与文件不符。请恢复原件，或按格式说明建立自己的新几何。','Checksum mismatch. Restore the template or follow the guide for new geometry.'],
+        [/geometry.toml|CSV set/i, '请检查 geometry.toml 及每排 CSV 文件名。','Check geometry.toml and the CSV filename for every row.'],
+        [/UNITS-FACTOR/i, '请声明有效的长度换算系数 UNITS-FACTOR。','Specify a positive UNITS-FACTOR.'],
+        [/SECTIONAL/i, '需要 pressure 和 suction 两侧的 SECTIONAL XYZ 坐标。','Supply SECTIONAL XYZ points on both sides.']
+      ];
+      const hint=tips.find(([pattern])=>pattern.test(err.message));
+      info.textContent=hint?say(hint[1],hint[2]):err.message;
+      status(say('导入失败','Import failed'),true);
+    }
   }
   function mount(callback){
     install=callback;
@@ -100,12 +112,16 @@ window.browserEngine = (() => {
       </dialog>`);
     el('list').insertAdjacentHTML('afterend','<a class="guideLink" target="_blank" rel="noopener" href="formats.html"><span class="zh">几何格式与示例 ↗</span><span class="en">Geometry guide ↗</span></a>');
     el('serverState').insertAdjacentHTML('beforebegin','<small id="engineStatus" aria-live="polite"></small>');
+    document.querySelectorAll('a[href="formats.html"]').forEach(a=>{
+      a.onclick=()=>{a.href='formats.html?lang='+(lang()?'en':'zh')};
+    });
     el('importOpen').onclick=()=>el('importBox').showModal();
     el('geometryInput').onchange=e=>{load(e.target.files[0]);e.target.value='';};
     el('dropArea').ondragover=e=>e.preventDefault();
     el('dropArea').ondrop=e=>{e.preventDefault();load(e.dataTransfer.files[0]);};
     el('useGeometry').onclick=async()=>{
       if(!model)return;
+      el('useGeometry').disabled=true;
       await run('accept',{name:'local'});
       install(model);el('importBox').close();el('useGeometry').disabled=true;
     };

@@ -1774,7 +1774,8 @@
         clearTimeout(qualityTimer);
         current = null;
         $("status").textContent = "计算中";
-        for (const n of ["export", "solve", "gradientFile", "save"]) $(n).disabled = true;
+        $("fdTableWrap").replaceChildren();
+        for (const n of ["export", "exportStep", "solve", "gradientFile", "save"]) $(n).disabled = true;
         if (fast) { queued = { p, live }; previewLoop(); }
         qualityTimer = setTimeout(async () => {
           try {
@@ -1782,7 +1783,7 @@
             if (id !== version) return;
             current = v; live = v;
             renderMetrics(v); draw(); renderGradients();
-            for (const n of ["solve", "gradientFile", "save"]) $(n).disabled = false;
+            for (const n of ["exportStep", "solve", "gradientFile", "save"]) $(n).disabled = false;
             message(v.contact ? "检测到接触，请调整参数" : "已同步 · 13×33 采样与周期检查完成");
           } catch (e) {
             if (id === version) {
@@ -1799,7 +1800,9 @@
         if (!online) return;
         message("运行中心差分复核…");
         try {
+          const revision = version;
           const r = await post("verify_gradient", { ...request(), step: 1e-4 });
+          if (revision !== version) return;
           $("fdTableWrap").innerHTML = `<table class="mini"><thead><tr><th>变量</th><th>解析</th><th>中心差分</th><th>|误差|</th></tr></thead><tbody>` +
             r.entries.map((e) => `<tr><td>${e.name}</td><td>${e.analytic.toExponential(2)}</td><td>${e.fd.toExponential(2)}</td><td>${e.abs_err.toExponential(2)}</td></tr>`).join("") +
             `</tbody></table><small>步长 h=${r.step}，最大绝对误差 ${r.max_abs_err.toExponential(2)}</small>`;
@@ -1846,7 +1849,9 @@
       $("paretoBtn").onclick = async () => {
         message("计算多目标 ε-约束 Pareto 前沿…");
         try {
+          const revision = version;
           const r = await post("pareto", { ...request(), minimum: Number($("minimum").value) / 100, n_points: 5 });
+          if (revision !== version) return;
           const pts = r.values;
           const xMin = Math.min(...pts.map((p) => p[0])), xMax = Math.max(...pts.map((p) => p[0]));
           const yMin = Math.min(...pts.map((p) => p[1])), yMax = Math.max(...pts.map((p) => p[1]));
@@ -1871,7 +1876,9 @@
         const model = $("surrModel").value;
         message("LHS 采样并拟合 " + model.toUpperCase() + "…");
         try {
+          const revision = version;
           const r = await post("surrogate", { ...request(), model, n_samples: 14 });
+          if (revision !== version) return;
           $("surrOut").textContent = `${model.toUpperCase()} (${r.n_samples} 样本) · LOO RMSE = ${r.loo_rmse == null ? "n/a" : r.loo_rmse.toExponential(2)} · 最小样本值 = ${r.best_value.toPrecision(4)}`;
           message("代理模型拟合完成");
         } catch (e) { message(e.message, true); }
@@ -1882,6 +1889,7 @@
         if (!online) return;
         message("编译自定义设计语言…");
         try {
+          const revision = version;
           const r = await post("compile_custom", {
             ...request(),
             terms: customTerms,
@@ -1889,10 +1897,14 @@
             couple_all_rotors: $("coupleRotors").checked,
             x: customTerms.map(() => 0.4),
           });
+          if (revision !== version) return;
           customLive = { xyz: r.xyz, base: r.base, siblings: {} };
+          for (const key of ["save", "export", "exportStep"]) $(key).disabled = true;
           $("customOut").textContent = `组合变量 (${r.names.length}): ${r.names.join(", ")}\nMSE = ${r.mse.toPrecision(4)} mm²`;
           draw();
-          message("自定义设计已渲染");
+          message(document.documentElement.lang === "en"
+            ? "Custom preview only. Return to the standard controls to save or export."
+            : "自定义组合仅供预览。请返回改型面板后保存或导出常规方案。");
         } catch (e) { message(e.message, true); }
       };
 
@@ -1909,6 +1921,7 @@
         try {
           const r = JSON.parse(await e.target.files[0].text());
           const k = active === "local" ? "local" : r.spec.case;
+          if (!names.includes(k)) throw Error("Unknown machine");
           const key = Object.keys(r.spec.bindings)[0];
           const [row, b] = key.split("/");
           const p = {
@@ -1946,7 +1959,9 @@
         message("生成并导出 STEP 实体…");
         $("exportStep").disabled = true;
         try {
+          const revision = version;
           const r = await post("export_step", p);
+          if (revision !== version) return;
           saveAs(new Blob([Uint8Array.from(atob(r.file), (c) => c.charCodeAt(0))]), `${p.name}-${$("body").value.replace("/", "-")}.step`);
           message(`STEP 导出完成 · 拟合误差 ${(r.error_m * 1e6).toFixed(3)} μm · 体积 ${(r.volume_m3 * 1e9).toFixed(2)} mm³`);
         } catch (e) { message(e.message, true); }
@@ -1979,6 +1994,13 @@
             : Array(10).fill(0);
           if (!restore) locked = Array(10).fill(false);
         }
+        for (const key of ["optChartWrap", "history", "fdTableWrap", "paretoWrap", "surrOut",
+                           "customOut", "bars", "metrics", "vstatusList", "gapSparkWrap", "message"]) {
+          $(key).replaceChildren();
+        }
+        if (restore) {
+          undoStack = []; redoStack = []; syncUndoButtons();
+        }
         oldPoint = null; live = null; customLive = null; compare = false;
         $("undo").disabled = true; $("compare").classList.remove("on"); $("compare").textContent = "只看原型";
         showPoint();
@@ -1991,7 +2013,7 @@
         $("change").value = active;
         $("heading").textContent = D.names[active] + " · " + l.title;
         $("lessonName").textContent = `${l.rows} 排 · ${l.geometry.rows.reduce((n, r) => n + r[2].length, 0)} 个叶身` + (l.point ? ` · 工况 ${l.point}` : "");
-        $("desc").textContent = hints[i];
+        $("desc").textContent = hints[i] || "";
         $("body").replaceChildren();
         for (const key in l.mesh) {
           $("body").add(new Option(key.split("/")[0] + " · " + (key.endsWith("b1") ? "分流叶片" : "主叶片"), key));
@@ -2052,6 +2074,7 @@
       $("body").onchange = () => { if (editing) clearPoint(true); else draw(); };
       document.querySelectorAll("[data-pane]").forEach((btn) => {
         btn.onclick = () => {
+          if (customLive && btn.dataset.pane !== "custom") { customLive = null; draw(); update(); }
           document.querySelectorAll("[data-pane]").forEach((b) => {
             b.classList.toggle("chosen", b === btn);
             $(b.dataset.pane).hidden = b !== btn;

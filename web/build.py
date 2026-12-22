@@ -45,6 +45,9 @@ for name in ("worker.js", "bridge.py", "site.js", "site.css", "formats.html"):
 page = (ROOT / "ParaTurbo.html").read_text("utf8")
 assert set(json.loads(page.split("const D = ")[1].split(";\n")[0])["names"]) == set(CASES)
 shutil.copyfile(ROOT / "docs/assets/logo.svg", OUT / "logo.svg")
+shutil.copyfile(ROOT / "data/rotor67/source/rotor67.geomTurbo", OUT / "rotor67.geomTurbo")
+for key in CASES:
+    assert (OUT / (key + ".zip")).stat().st_size > 0
 page = page.replace(
     "</head>",
     '<link rel="icon" href="logo.svg">'

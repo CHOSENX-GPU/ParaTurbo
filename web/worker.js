@@ -36,7 +36,7 @@ onmessage = ({data}) => {
       }
       postMessage({id, value:JSON.parse(value)});
     } catch (err) {
-      postMessage({id,error:String(err).trim().split("\n").slice(-2).join(" ")});
+      postMessage({id,error:String(err).trim().split("\n").at(-1)});
     }
   });
 };
