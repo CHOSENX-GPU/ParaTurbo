@@ -16,6 +16,7 @@ window.browserEngine = (() => {
       const job=pending.get(data.id);
       if(!job)return;
       pending.delete(data.id);
+      document.body.classList.toggle('inFlight',pending.size>0);
       if(data.error) {
         job.reject(Error(data.error));
         status(data.error,true);
@@ -29,7 +30,7 @@ window.browserEngine = (() => {
       const err=Error(e.message || 'Worker unavailable');
       for(const job of pending.values())job.reject(err);
       pending.clear();
-      worker.terminate();worker=null;initialized=false;status(err.message,true);
+      worker.terminate();worker=null;initialized=false;document.body.classList.remove('inFlight');status(err.message,true);
     };
   }
   function run(action,payload,buffer){
@@ -39,6 +40,7 @@ window.browserEngine = (() => {
     return new Promise((resolve,reject)=>{
       const id=++serial;
       pending.set(id,{resolve,reject});
+      document.body.classList.add('inFlight');
       worker.postMessage({id,action,payload,file:buffer},buffer?[buffer]:[]);
     });
   }
@@ -46,6 +48,7 @@ window.browserEngine = (() => {
     const local=key==='local';
     for(const id of ['book','csv','useLesson','assets']) if(el(id))el(id).hidden=local;
     el('lessonMode').disabled=local;
+    document.body.classList.toggle('localGeometry',local);
     if(!local) {
       el('csv').href=key+'.zip';
       el('csv').download=key+'.zip';
@@ -115,7 +118,11 @@ window.browserEngine = (() => {
     document.querySelectorAll('a[href="formats.html"]').forEach(a=>{
       a.onclick=()=>{a.href='formats.html?lang='+(lang()?'en':'zh')};
     });
-    el('importOpen').onclick=()=>el('importBox').showModal();
+    view = workspace();
+    el('importOpen').onclick=()=>{
+      el('importBox').showModal();
+      if(!initialized)run('warm',{}).catch(()=>{});
+    };
     el('geometryInput').onchange=e=>{load(e.target.files[0]);e.target.value='';};
     el('dropArea').ondragover=e=>e.preventDefault();
     el('dropArea').ondrop=e=>{e.preventDefault();load(e.dataTransfer.files[0]);};
@@ -130,5 +137,7 @@ window.browserEngine = (() => {
     el('serverState').hidden=true;
     el('engineStatus').innerHTML='<span class="zh">离线预览 · 进入设计后加载内核</span><span class="en">Preview · engine loads on edit</span>';
   }
-  return {run,mount,select,idle};
+  let view;
+  function busy(flag){document.body.classList.toggle("sampling",flag);}
+  return {run,mount,select,idle,busy,view:s=>view?.(s)};
 })();

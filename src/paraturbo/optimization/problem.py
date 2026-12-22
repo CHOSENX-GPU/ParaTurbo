@@ -181,9 +181,13 @@ class Problem:
         ckpt = Path(checkpoint) if checkpoint is not None else None
 
         @lru_cache(maxsize=2)
+        def surface_at(key):
+            return self.strip(np.array(key))
+
+        @lru_cache(maxsize=2)
         def evaluate(key):
             x = np.array(key)
-            surface = self.strip(x)
+            surface = surface_at(key)
             if objective is None:
                 grad = x - self.target
                 value = 0.5 * (grad @ grad)
@@ -220,8 +224,8 @@ class Problem:
             cons.append(
                 dict(
                     type=ctype,
-                    fun=lambda x, fn=fn: np.asarray(fn(x, self.strip(x))[0], dtype=float),
-                    jac=lambda x, fn=fn: np.asarray(fn(x, self.strip(x))[1], dtype=float),
+                    fun=lambda x, fn=fn: np.asarray(fn(x, surface_at(tuple(x)))[0], dtype=float),
+                    jac=lambda x, fn=fn: np.asarray(fn(x, surface_at(tuple(x)))[1], dtype=float),
                 )
             )
 

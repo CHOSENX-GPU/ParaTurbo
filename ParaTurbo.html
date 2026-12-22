@@ -240,7 +240,7 @@
       }
       .colorbar .bar-grad {
         height: 8px; border-radius: 4px; margin: 3px 0;
-        background: linear-gradient(90deg, #1d4ed8, #0ea5e9, #10b981, #f59e0b, #dc2626);
+        background: linear-gradient(90deg, #4069ab, #2f9cc1, #40dac6, #ffefad, #ff8e46);
       }
       .colorbar .limits { display: flex; justify-content: space-between; color: var(--sub); font-size: 10.5px; }
       .renderer-badge {
@@ -380,6 +380,10 @@
         .sub-grid { grid-template-columns: 1fr; }
         .stage { height: 420px; min-height: 360px; }
       }
+      html[lang="en"] .zh, html:not([lang="en"]) .en { display:none }
+      #termList .term-row { grid-template-columns:minmax(65px,1.3fr) minmax(55px,1fr) minmax(50px,1fr) minmax(42px,.8fr) 24px }
+      #termList input,#termList select { width:100%; min-width:0 }
+      #surrOut {display:grid;gap:6px}
     </style>
   </head>
   <body>
@@ -584,7 +588,7 @@
               <h2>单目标约束优化 (SLSQP)</h2>
               <select id="objective" style="width:100%;margin-top:5px">
                 <option value="shape">最小化叶面坐标均方误差 · mm²</option>
-                <option value="smooth">最小化弦向曲率光顺能量 · m²</option>
+                <option value="smooth">最小化离散弯曲能 · mm²</option>
                 <option value="parameters">最小化参数距离平方的一半</option>
               </select>
               <label class="between" style="margin-top:6px">
@@ -608,11 +612,15 @@
 
               <hr style="margin:10px 0" />
               <h2>代理模型 (LHS 采样)</h2>
+              <small class="zh">选择两个变量拟合当前叶面，其他变量保持不变。</small>
+              <small class="en">Fit the current surface with two controls. All others stay fixed.</small>
+              <div class="row" style="margin:8px 0"><select id="axisA"></select><select id="axisB"></select></div>
               <div class="row" style="margin-top:5px">
                 <select id="surrModel">
                   <option value="rbf">RBF (立方核)</option>
                   <option value="kriging">Kriging (Matérn 5/2)</option>
                 </select>
+                <select id="sampleSize" aria-label="LHS"><option value="14">14 LHS</option><option value="24" selected>24 LHS</option></select>
                 <button id="surrBtn">拟合并评估 LOO</button>
               </div>
               <div id="surrOut" class="sub" style="margin-top:5px"></div>
@@ -630,6 +638,7 @@
                   <input type="checkbox" id="coupleRotors" /> 耦合全部转子
                 </label>
               </div>
+              <small><span class="zh">类型 · 名称 · 比例 · 幅值</span><span class="en">Type · Name · Scale · Amplitude</span></small>
               <div id="termList" style="margin-top:6px"></div>
               <div class="row wrap" style="margin-top:6px">
                 <button id="addTermBtn">+ 添加设计项</button>
@@ -699,11 +708,11 @@
       function rampColor(t) {
         t = Math.max(0, Math.min(1, t));
         const stops = [
-          [0.0, [29, 78, 216]],
-          [0.25, [14, 165, 233]],
-          [0.5, [16, 185, 129]],
-          [0.75, [245, 158, 11]],
-          [1.0, [220, 38, 38]],
+          [0.0, [64, 105, 171]],
+          [0.25, [47, 156, 193]],
+          [0.5, [64, 218, 198]],
+          [0.75, [255, 239, 173]],
+          [1.0, [255, 142, 70]],
         ];
         for (let i = 1; i < stops.length; i++) {
           if (t <= stops[i][0]) {
@@ -907,7 +916,7 @@
         const xAll = allPts.map(xform);
         const [bx, by, bz] = bounds(xAll);
         const spanX = Math.max(bx[1], 1e-6), spanY = Math.max(by[1], 1e-6), spanZ = Math.max(bz[1], 1e-6);
-        const scale = Math.min(w / spanX, h / spanY) * 0.68 * cam.zoom;
+        const scale = Math.min(w / spanX, h / spanY) * (window.browserEngine ? 0.75 : 0.68) * cam.zoom;
         const halfW = w / (2 * scale), halfH = h / (2 * scale);
         const halfZ = Math.max(spanZ, spanX, spanY) * 2.5;
         const mvp = mat4Ortho(
@@ -945,7 +954,7 @@
         gl.useProgram(prog);
         gl.uniformMatrix4fv(handle.uMVP, false, mvp);
 
-        const pushTri = (P, N, C, p0, p1, p2, col, alpha = 1) => {
+        const pushTri = (P, N, C, p0, p1, p2, col, alpha = 1, c1=col, c2=col) => {
           const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
           const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
           const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -953,7 +962,7 @@
           const nnx = nx / nl, nny = ny / nl, nnz = nz / nl;
           P.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
           N.push(nnx, nny, nnz, nnx, nny, nnz, nnx, nny, nnz);
-          C.push(col[0], col[1], col[2], alpha, col[0], col[1], col[2], alpha, col[0], col[1], col[2], alpha);
+          C.push(col[0], col[1], col[2], alpha, c1[0], c1[1], c1[2], alpha, c2[0], c2[1], c2[2], alpha);
         };
 
         const P = [], N = [], C = [];
@@ -974,10 +983,8 @@
                 const c11 = useField ? colorFn(i, b, j) : baseCol;
                 const c10 = useField ? colorFn(i, b, j - 1) : baseCol;
                 const a0 = pPrev[j - 1], a1 = pPrev[j], a2 = pCur[j], a3 = pCur[j - 1];
-                const col1 = [(c00[0] + c01[0] + c11[0]) / 3, (c00[1] + c01[1] + c11[1]) / 3, (c00[2] + c01[2] + c11[2]) / 3];
-                const col2 = [(c00[0] + c11[0] + c10[0]) / 3, (c00[1] + c11[1] + c10[1]) / 3, (c00[2] + c11[2] + c10[2]) / 3];
-                pushTri(P, N, C, a0, a1, a2, col1, 1);
-                pushTri(P, N, C, a0, a2, a3, col2, 1);
+                pushTri(P, N, C, a0, a1, a2, c00, 1, c01, c11);
+                pushTri(P, N, C, a0, a2, a3, c00, 1, c11, c10);
               }
             }
           }
@@ -1004,7 +1011,7 @@
         };
 
         /* Opaque blades */
-        drawArr(gl.TRIANGLES, P, N, C, 0);
+        drawArr(gl.TRIANGLES, P, N, C, colorFn ? 1 : 0);
 
         /* Translucent endwalls */
         if (showWalls && wallData && wallData.length === 2) {
@@ -1281,11 +1288,14 @@
         for (const p of ["slider", "value"]) {
           const inp = $(p + i);
           inp.step = p === "value" ? "any" : "0.002";
+          let dragging=false;
+          inp.onpointerdown=()=>{if(p==="slider"){pushUndo();dragging=true;}};
+          inp.onlostpointercapture=inp.onpointercancel=inp.onpointerup=()=>{dragging=false;};
           inp.oninput = () => {
             if (!inp.validity.valid || inp.value === "") return;
             const scale = showPhysical ? factors[i] : 1;
             const nextVal = inp.valueAsNumber / scale;
-            pushUndo();
+            if(!dragging)pushUndo();
             designValues[i] = Math.max(-1, Math.min(1, nextVal));
             $((p === "value" ? "slider" : "value") + i).value = inp.value;
             if (i === 0) { curveCtrl[2] = designValues[0]; drawSpanCurve(); }
@@ -1305,6 +1315,7 @@
       });
 
       function showPoint() {
+        curveCtrl = [0,0,designValues[0]];
         designValues.forEach((v, i) => {
           const scale = showPhysical ? factors[i] : 1;
           const lim = scale;
@@ -1317,6 +1328,9 @@
           $("lock" + i).textContent = locked[i] ? "锁" : "○";
           $("slider" + i).disabled = locked[i];
           $("value" + i).disabled = locked[i];
+        });
+        labels.forEach((label,i)=>{
+          $("value"+i).closest(".var").firstElementChild.textContent=label+(showPhysical?"  "+physUnits[i]:"");
         });
         $("unitToggle").textContent = showPhysical ? "物理量" : "归一化";
         drawSpanCurve();
@@ -1375,28 +1389,29 @@
           ${curveCtrl.map((v, i) => `<circle data-ci="${i}" cx="${mapX(i * 0.5)}" cy="${mapY(v)}" r="6" fill="#fff" stroke="#1d5bd6" stroke-width="2" style="cursor:ns-resize"/>`).join("")}
         `;
         $("curveVal").textContent = curveCtrl.map((v) => v.toFixed(2)).join(", ");
-        for (const c of svg.querySelectorAll("circle")) {
-          c.onpointerdown = (ev) => {
-            ev.preventDefault();
-            c.setPointerCapture(ev.pointerId);
-            const idx = Number(c.dataset.ci);
-            c.onpointermove = (mv) => {
-              const rect = svg.getBoundingClientRect();
-              const ry = (mv.clientY - rect.top) / rect.height * H;
-              const nv = Math.max(-1, Math.min(1, 1 - 2 * (ry - py) / uh));
-              curveCtrl[idx] = nv;
-              if (idx === 2) { designValues[0] = nv; showPoint(); }
-              else drawSpanCurve();
-            };
-            c.onpointerup = () => {
-              c.onpointermove = null;
-              if (idx === 2) { persistState(); update(true); }
-            };
+        svg.querySelectorAll("circle").forEach((node,i)=>{
+          node.style.cursor = i===2 && !locked[0] ? "ns-resize" : "default";
+        });
+        svg.onpointerdown = e=>{
+          if(locked[0] || e.target.dataset.ci!=="2")return;
+          e.preventDefault();pushUndo();svg.setPointerCapture(e.pointerId);
+          svg.onpointermove = event=>{
+            const pos=new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
+            designValues[0]=Math.max(-1,Math.min(1,1-2*(pos.y-py)/uh));
+            showPoint();update(true);
           };
-        }
+          svg.onlostpointercapture = ()=>{svg.onpointermove=null;persistState();};
+        };
       }
 
       /* Custom design term builder */
+      const tr = (zh,en) => document.documentElement.lang === "en" ? en : zh;
+      function invalidateCustom() {
+        if (customLive) {
+          customLive = null; draw(); update();
+        }
+        $("customOut").replaceChildren();
+      }
       function renderTerms() {
         const box = $("termList");
         box.innerHTML = "";
@@ -1408,23 +1423,29 @@
               ${["sweep","lean","twist","thickness","camber","chord","inlet_angle","outlet_angle","le_radius","te_thickness","wedge"]
                 .map((k) => `<option value="${k}" ${t.kind === k ? "selected" : ""}>${k}</option>`).join("")}
             </select>
-            <input data-ti="${i}" data-k="name" type="text" value="${t.name}" />
-            <input data-ti="${i}" data-k="scale" type="number" step="any" value="${t.scale}" />
+            <input data-ti="${i}" data-k="name" type="text" aria-label="Variable" />
+            <input data-ti="${i}" data-k="scale" type="number" step="any" aria-label="Scale" value="${t.scale}" />
+            <input data-ti="${i}" data-k="amplitude" aria-label="Amplitude" type="number" min="-1" max="1" step="any" value="${t.amplitude ?? 0.4}">
             <button data-del="${i}" title="移除">×</button>`;
+          d.querySelector('[data-k=name]').value = t.name;
           box.append(d);
         });
         box.querySelectorAll("select,input").forEach((el) => {
           el.onchange = () => {
             const idx = Number(el.dataset.ti), k = el.dataset.k;
-            customTerms[idx][k] = k === "scale" ? Number(el.value) : el.value;
+            customTerms[idx][k] = el.type === "number" ? el.valueAsNumber : el.value.trim();
+            invalidateCustom();
           };
         });
         box.querySelectorAll("[data-del]").forEach((btn) => {
-          btn.onclick = () => { customTerms.splice(Number(btn.dataset.del), 1); renderTerms(); };
+          btn.onclick = () => { invalidateCustom(); customTerms.splice(Number(btn.dataset.del), 1); renderTerms(); };
         });
       }
       $("addTermBtn").onclick = () => {
-        customTerms.push({ name: "term_" + (customTerms.length + 1), kind: "twist", scale: 0.03, span: [0, 0.5, 1] });
+        invalidateCustom();
+        let i = customTerms.length + 1;
+        while (customTerms.some(t=>t.name === "term_"+i)) i++;
+        customTerms.push({ name: "term_" + i, kind: "twist", scale: 0.03, span: [0, 0.5, 1] });
         renderTerms();
       };
       renderTerms();
@@ -1435,11 +1456,11 @@
         const key = $("body").value || Object.keys(lesson.mesh)[0] || "";
         const [rId, bId] = key.split("/");
         const nActive = designValues.filter((v) => Math.abs(v) > 1e-9).length;
-        const rmsTxt = current ? Math.sqrt(current.mse).toFixed(3) + " mm" : "—";
+        const rmsTxt = (customLive || current) ? Math.sqrt((customLive || current).mse).toFixed(3) + " mm" : "—";
         const statusEl = $("status").textContent || "离线";
         const statusCls = /接触|侵入|Contact|penetration/i.test(statusEl) ? "bad"
           : (/加密|低于|Refine|Below/i.test(statusEl) ? "warn" : (current ? "ok" : ""));
-        const distTxt = current
+        const distTxt = current && !customLive
           ? (current.pitch != null ? (current.pitch * 1000).toFixed(2) + " mm" : "无周期")
           : "—";
         $("ctxChips").innerHTML = `
@@ -1454,19 +1475,23 @@
 
       /* Draw master frame */
       function draw() {
+        if (window.browserEngine) browserEngine.view({
+          active,editing,splitView,compare,outline,live:customLive || live,current,custom:!!customLive
+        });
         const lesson = D.lessons[active], g = lesson.geometry;
         const key = $("body").value;
         if (!key) return;
         const rowId = key.split("/")[0];
         const rowMeta = g.rows.find((r) => r[0] === rowId);
         const count = rowMeta ? rowMeta[1] : 1;
+        $("stageGrid").classList.toggle("loadingBlade",editing && !live && !customLive);
         if (editing && !live && !customLive) {
           drawMeridian($("meridian"), active, rowId, cam.eta);
           renderContextChips();
           return;
         }
         const activeObj = customLive || live;
-        const id = editing ? (compare ? activeObj.base : activeObj.xyz) : lesson.mesh[key];
+        const id = compare ? (editing ? activeObj.base : lesson.base[key]) : (editing ? activeObj.xyz : lesson.mesh[key]);
         const refId = editing ? activeObj.base : lesson.base[key];
         const a = mesh(id), b = mesh(refId);
         const scope = $("viewScope").value;
@@ -1610,6 +1635,13 @@
         draw();
       }
       $("splitBtn").onclick = toggleSplit;
+      window.addEventListener("pt-view",({detail})=>{
+        compare = detail === "base";
+        outline = detail === "overlay";
+        $("base").classList.toggle("on",outline);
+        $("compare").textContent = compare ? "返回改型" : "只看原型";
+        if (splitView !== (detail === "split")) toggleSplit(); else draw();
+      });
       $("wallsBtn").onclick = () => { showWalls = !showWalls; $("wallsBtn").classList.toggle("on", showWalls); draw(); };
       $("vecBtn").onclick = () => { showVecs = !showVecs; $("vecBtn").classList.toggle("on", showVecs); draw(); };
       $("base").onclick = () => { outline = !outline; $("base").classList.toggle("on", outline); draw(); };
@@ -1696,7 +1728,7 @@
           ["节点间端壁误差", (1e6 * v.gap).toFixed(3) + " μm"],
           ["周期叶片距离", v.pitch == null ? "无周期副本" : (v.pitch * 1000).toFixed(3) + " mm"],
           ["喉道最小开口", v.throat_m == null ? "pending" : (v.throat_m * 1000).toFixed(3) + " mm"],
-          ["位移 RMS", Math.sqrt(v.mse).toFixed(4) + " mm"],
+          ...(!window.browserEngine ? [["位移 RMS", Math.sqrt(v.mse).toFixed(4) + " mm"]] : []),
         ];
         $("metrics").innerHTML = rows.map(([k, t]) => `<dt>${k}</dt><dd>${t}</dd>`).join("");
         const wall = Math.min(v.minimum.hub, v.minimum.shroud) < 0;
@@ -1776,12 +1808,14 @@
         $("status").textContent = "计算中";
         $("fdTableWrap").replaceChildren();
         for (const n of ["export", "exportStep", "solve", "gradientFile", "save"]) $(n).disabled = true;
-        if (fast) { queued = { p, live }; previewLoop(); }
+        if (fast && live) { queued = { p, live }; previewLoop(); }
+        if (window.browserEngine) browserEngine.busy(true);
         qualityTimer = setTimeout(async () => {
           try {
             const v = await post("sample", p);
             if (id !== version) return;
             current = v; live = v;
+            if (customLive) return;
             renderMetrics(v); draw(); renderGradients();
             for (const n of ["exportStep", "solve", "gradientFile", "save"]) $(n).disabled = false;
             message(v.contact ? "检测到接触，请调整参数" : "已同步 · 13×33 采样与周期检查完成");
@@ -1791,8 +1825,8 @@
               $("status").textContent = "异常";
               live = null; draw();
             }
-          }
-        }, fast ? 180 : 0);
+          } finally { if(id===version && window.browserEngine) browserEngine.busy(false); }
+        }, fast ? 100 : 0);
       }
 
       /* Gradient finite-difference check */
@@ -1847,12 +1881,17 @@
 
       /* Pareto epsilon-constraint UI */
       $("paretoBtn").onclick = async () => {
+        if (!$("minimum").checkValidity()) return $("minimum").reportValidity();
+        if (locked.some(Boolean)) return message(tr("多目标求解前请解除变量锁定。","Unlock controls before running Pareto."), true);
+        $("paretoBtn").disabled=true;
+        $("paretoWrap").textContent=tr("正在求解两端点与三个中间约束…","Solving two endpoints and three intermediate bounds…");
         message("计算多目标 ε-约束 Pareto 前沿…");
         try {
           const revision = version;
           const r = await post("pareto", { ...request(), minimum: Number($("minimum").value) / 100, n_points: 5 });
-          if (revision !== version) return;
+          if (revision !== version) { $("paretoWrap").replaceChildren();return; }
           const pts = r.values;
+          if(!pts.length)throw Error(tr("没有可行解","No feasible point"));
           const xMin = Math.min(...pts.map((p) => p[0])), xMax = Math.max(...pts.map((p) => p[0]));
           const yMin = Math.min(...pts.map((p) => p[1])), yMax = Math.max(...pts.map((p) => p[1]));
           const sx = (v) => 26 + ((v - xMin) / Math.max(xMax - xMin, 1e-12)) * 234;
@@ -1860,59 +1899,94 @@
           $("paretoWrap").innerHTML = `<svg id="paretoSvg" viewBox="0 0 280 116" style="width:100%;height:116px;background:#f8f9fb;border:1px solid #e2e6ec;border-radius:6px">
             <text x="140" y="112" text-anchor="middle" font-size="9" fill="#5c6677">${r.labels[0]}</text>
             ${pts.map((p, i) => `<circle data-pi="${i}" cx="${sx(p[0]).toFixed(1)}" cy="${sy(p[1]).toFixed(1)}" r="5" fill="#1d5bd6" style="cursor:pointer"><title>${p[0].toPrecision(4)}, ${p[1].toPrecision(4)}</title></circle>`).join("")}
-          </svg><small>点击蓝色 Pareto 解点回放几何</small>`;
+          </svg><small id="paretoPair">${r.labels[1]} ↑ · ${tr("点击解点回放","Select a point")}</small>`;
           $("paretoSvg").querySelectorAll("circle").forEach((c) => {
             c.onclick = () => {
-              designValues = r.x[Number(c.dataset.pi)].slice();
-              showPoint(); persistState(); update();
+              const i=Number(c.dataset.pi);
+              $("paretoWrap").querySelectorAll("circle").forEach(n=>n.setAttribute("fill",n===c?"#f07938":"#4458db"));
+              $("paretoPair").textContent="MSE "+pts[i][0].toPrecision(5)+" · "+tr("弯曲能","Bending")+" "+pts[i][1].toPrecision(6)+" mm²";
+              applyPoint(r.x[i]);
             };
           });
           message("Pareto 前沿完成 · " + pts.length + " 个非支配点");
-        } catch (e) { message(e.message, true); }
+        } catch (e) { $("paretoWrap").replaceChildren();message(e.message, true); }
+        finally { $("paretoBtn").disabled=false; }
       };
 
       /* Surrogate RBF / Kriging UI */
+      labels.forEach((v,i)=>{for(const id of ["axisA","axisB"]) $(id).add(new Option(v,i));});
+      $("axisB").value = "2";
+      function applyPoint(point){
+        pushUndo();designValues=point.slice();showPoint();persistState();update();
+      }
       $("surrBtn").onclick = async () => {
         const model = $("surrModel").value;
+        $("surrOut").replaceChildren();
+        if (locked[+$("axisA").value] || locked[+$("axisB").value])return message(tr("请选择未锁定变量。","Select unlocked controls."),true);
+        if ($("axisA").value === $("axisB").value) {
+          message(tr("请选择两个不同变量。","Select two different variables."),true);return;
+        }
         message("LHS 采样并拟合 " + model.toUpperCase() + "…");
         try {
           const revision = version;
-          const r = await post("surrogate", { ...request(), model, n_samples: 14 });
+          const r = await post("surrogate", { ...request(), model, n_samples: +$("sampleSize").value, axes:[+$("axisA").value,+$("axisB").value] });
           if (revision !== version) return;
-          $("surrOut").textContent = `${model.toUpperCase()} (${r.n_samples} 样本) · LOO RMSE = ${r.loo_rmse == null ? "n/a" : r.loo_rmse.toExponential(2)} · 最小样本值 = ${r.best_value.toPrecision(4)}`;
+          const box=$("surrOut");
+          box.replaceChildren();
+          const line=document.createElement("p");
+          line.textContent = model.toUpperCase()+" · "+r.n_samples+" LHS · LOO RMSE "+r.loo_rmse?.toPrecision(4)+" mm²";
+          box.append(line);
+          for(const [caption,v,point] of [[tr("最优样本","Best sample"),r.best_value,r.best_x],
+              [tr("推荐点复算","Recomputed"),r.actual,r.candidate]]){
+            const button=document.createElement("button");
+            button.textContent=caption+"  "+v.toPrecision(4)+" mm²  →";
+            button.onclick=()=>applyPoint(point);box.append(button);
+          }
+          const foot=document.createElement("small");
+          foot.textContent=tr("模型预测","Model prediction")+" "+r.predicted.toPrecision(4)+" mm² · "+
+            tr("点击方案复查几何约束","Select a point to check geometry");
+          if(r.predicted<0) foot.textContent=tr("预测低于物理下限，采用几何复算值。","Prediction below zero. Use the recomputed value.");
+          box.append(foot);
           message("代理模型拟合完成");
         } catch (e) { message(e.message, true); }
       };
 
       /* Custom design language compiler */
+      $("combineMode").onchange = $("coupleRotors").onchange = invalidateCustom;
       $("compileBtn").onclick = async () => {
         if (!online) return;
+        if (!customTerms.length || new Set(customTerms.map(t=>t.name)).size !== customTerms.length ||
+            customTerms.some(t=>!t.name || !Number.isFinite(t.scale) || !Number.isFinite(t.amplitude ?? 0.4) || Math.abs(t.amplitude ?? 0.4)>1)){
+          message(tr("名称需唯一，幅值范围为 −1 至 1。","Use unique names and amplitudes from −1 to 1."),true);return;
+        }
         message("编译自定义设计语言…");
         try {
           const revision = version;
-          const r = await post("compile_custom", {
-            ...request(),
-            terms: customTerms,
-            combine: $("combineMode").value,
-            couple_all_rotors: $("coupleRotors").checked,
-            x: customTerms.map(() => 0.4),
-          });
+          const spec = {...request(), terms:structuredClone(customTerms),
+            combine:$("combineMode").value,couple_all_rotors:$("coupleRotors").checked,
+            x:customTerms.map(t=>t.amplitude ?? 0.4)};
+          const r = await post("compile_custom",spec);
           if (revision !== version) return;
-          customLive = { xyz: r.xyz, base: r.base, siblings: {} };
-          for (const key of ["save", "export", "exportStep"]) $(key).disabled = true;
-          $("customOut").textContent = `组合变量 (${r.names.length}): ${r.names.join(", ")}\nMSE = ${r.mse.toPrecision(4)} mm²`;
+          customLive = { mse:r.mse, xyz: r.xyz, base: r.base, siblings: live?.siblings || {}, spec };
+          $("save").disabled = false;
+          $("export").disabled = r.contact || spec.couple_all_rotors;
+          $("exportStep").disabled = r.contact;
+          $("customOut").textContent = r.names.join(" + ") + " · RMS " + Math.sqrt(r.mse).toFixed(4) + " mm · Max " + r.maximum.toFixed(4) + " mm";
+          $("metrics").replaceChildren(); $("vstatusList").replaceChildren(); $("gapSparkWrap").replaceChildren();
+          $("status").textContent = r.contact ? tr("接触","Contact") : tr("组合预览","Custom preview");
           draw();
-          message(document.documentElement.lang === "en"
-            ? "Custom preview only. Return to the standard controls to save or export."
-            : "自定义组合仅供预览。请返回改型面板后保存或导出常规方案。");
+          message(spec.couple_all_rotors ? tr("联动方案仅显示当前叶身，STEP 仅导出此叶身。","Linked design · viewing and exporting only the selected body as STEP.") :
+            tr("可导出当前叶身。返回常规控制后恢复原设计。","Export this body now. Leaving Custom restores standard controls."));
         } catch (e) { message(e.message, true); }
       };
 
       /* Save / load / export geomTurbo / export STEP */
       $("save").onclick = async () => {
         try {
-          const p = request();
+          const p = customLive?.spec || request();
           const r = await post("save", p);
+          if(p.terms)r.controls={terms:p.terms, combine:p.combine, couple_all_rotors:p.couple_all_rotors,
+            key:D.lessons[p.name].geometry.rows[p.row][0]+"/b"+p.body};
           saveAs(new Blob([JSON.stringify(r, null, 2)]), p.name + "-design.json");
         } catch (e) { message(e.message, true); }
       };
@@ -1922,7 +1996,11 @@
           const r = JSON.parse(await e.target.files[0].text());
           const k = active === "local" ? "local" : r.spec.case;
           if (!names.includes(k)) throw Error("Unknown machine");
-          const key = Object.keys(r.spec.bindings)[0];
+          const extra = r.controls;
+          if(extra && (!Array.isArray(extra.terms) || !extra.terms.length || extra.terms.length!==r.x.length ||
+              !extra.terms.every(t=>typeof t.name==="string" && Number.isFinite(t.scale)) ||
+              !r.x.every(Number.isFinite) || !["add","sequence"].includes(extra.combine)))throw Error("Invalid controls");
+          const key = extra?.key || Object.keys(r.spec.bindings)[0];
           const [row, b] = key.split("/");
           const p = {
             name: k,
@@ -1930,6 +2008,7 @@
             body: Number(b.slice(1)),
             x: r.x,
           };
+          if(extra)Object.assign(p,{terms:extra.terms,combine:extra.combine,couple_all_rotors:!!extra.couple_all_rotors});
           const verified = await post("save", p);
           if (verified.result !== r.result || verified.spec.source !== r.spec.source) {
             throw Error("几何版本不一致，请选择匹配的配方文件");
@@ -1937,13 +2016,24 @@
           history.replaceState(null, "", "#" + k);
           openLesson();
           $("body").value = key;
+          if(extra){
+            clearPoint();
+            customTerms=extra.terms.map((t,i)=>({...t,amplitude:verified.x[i]}));
+            $("combineMode").value=extra.combine;
+            $("coupleRotors").checked=!!extra.couple_all_rotors;
+            renderTerms();
+            document.querySelector('[data-pane="custom"]').click();
+            await $("compileBtn").onclick();
+            return;
+          }
+          document.querySelector('[data-pane="controls"]').click();
           designValues = verified.x;
           showPoint(); persistState(); update();
         } catch (err) { message(err.message, true); }
         finally { e.target.value = ""; }
       };
       $("export").onclick = async () => {
-        const p = request(), id = version;
+        const p = customLive?.spec || request(), id = version;
         message("加密端壁并回读 geomTurbo…");
         $("export").disabled = true;
         try {
@@ -1955,7 +2045,7 @@
         finally { if (id === version) $("export").disabled = false; }
       };
       $("exportStep").onclick = async () => {
-        const p = request();
+        const p = customLive?.spec || request();
         message("生成并导出 STEP 实体…");
         $("exportStep").disabled = true;
         try {
@@ -2004,9 +2094,10 @@
         oldPoint = null; live = null; customLive = null; compare = false;
         $("undo").disabled = true; $("compare").classList.remove("on"); $("compare").textContent = "只看原型";
         showPoint();
-        if (editing) { draw(); update(); }
+        if (editing) { current = null; draw(); update(); }
       }
       function openLesson() {
+        compare = false;
         const k = location.hash.slice(1);
         active = names.includes(k) ? k : names[0];
         const l = D.lessons[active], i = names.indexOf(active);
@@ -2037,6 +2128,7 @@
         resetView();
       }
       function setMode(flag) {
+        if (window.browserEngine) browserEngine.busy(false);
         if (flag && !online) { $("startup").hidden = false; return; }
         ++version; queued = null; clearTimeout(qualityTimer);
         editing = flag;
@@ -2074,7 +2166,7 @@
       $("body").onchange = () => { if (editing) clearPoint(true); else draw(); };
       document.querySelectorAll("[data-pane]").forEach((btn) => {
         btn.onclick = () => {
-          if (customLive && btn.dataset.pane !== "custom") { customLive = null; draw(); update(); }
+          if (customLive && btn.dataset.pane !== "custom") invalidateCustom();
           document.querySelectorAll("[data-pane]").forEach((b) => {
             b.classList.toggle("chosen", b === btn);
             $(b.dataset.pane).hidden = b !== btn;
@@ -2128,7 +2220,7 @@
       }
     </script>
     <script id="language-script">(() => {
-  const words = {"切换构型": "Select machine", "工作模式": "Mode", "教学案例": "Tutorials", "参数设计": "Design", "撤销": "Undo", "重做": "Redo", "离线浏览": "Offline", "本机计算": "Local", "连接本机内核": "Connect", "上一课": "Previous", "下一课": "Next", "打开设计": "Open", "保存设计": "Save", "导出": "Export ", "教学构型": "Machines", "套真实几何": "machines", "改型变量": "Controls", "改型": "Modified", "原型": "Baseline", "个叶身": "blades", "叶身": "Blade", "显示范围": "View", "单叶": "Blade", "单节距": "Pitch", "多节距": "Sector", "整环": "Annulus", "着色模式": "Color", "几何着色": "Geometry", "位移云图": "Displacement", "曲率云图": "Curvature", "灵敏度云图": "Sensitivity", "位移放大": "Deformation scale", "真实比例": "True scale", "位移": "Displacement", "等轴测": "Isometric", "等轴": "Iso", "正视": "Front", "正": "Front", "侧视": "Side", "侧": "Side", "俯视": "Top", "俯": "Top", "分屏对比": "Compare", "分屏": "Split", "端壁": "Walls", "位移矢量": "Vectors", "矢量": "Vectors", "原型虚线": "Dashed baseline", "原型线": "Baseline", "复位视角": "Reset view", "复位": "Reset", "拖动旋转": "Drag to rotate", "右键": "Right drag", "拖动平移": "Drag to pan", "滚轮缩放": "Scroll to zoom", "环视": "Orbit", "扫描叶高": "Scan span", "叶高": "Span", "子午流道": "Meridional view", "蓝色为所选叶排": "Selected row in blue", "等比例": "True scale", "截面对比": "Section comparison", "梯度": "Gradient", "优化": "Optimize", "自定义": "Custom", "方案": "Preset", "切换物理": "Physical", "归一化显示": "Normalized", "物理量": "Physical", "本课": "Lesson", "其余": "Other", "项设计变量": "controls", "中弧线": "Camber", "凸起": "Bump", "前尾缘": "Edges", "展向分布预览": "Span law", "前掠": "Sweep", "阶控制点": "control points", "拖动调整": "Drag to edit", "只看原型": "Baseline only", "正前掠朝上游": "Positive sweep is upstream", "锁定时优化冻结该变量": "Lock a variable to hold it fixed during optimization", "平均位移平方": "Mean squared displacement", "面积比": "Area ratio", "平滑最小值": "Smooth minimum", "厚度比": "Thickness ratio", "三维灵敏度云图变量": "Sensitivity variable", "独立差分复核": "Check by finite differences", "下载梯度": "Download gradient", "解析导数含端壁隐函数滑移项": "Derivatives include implicit wall sliding", "负值表示增加变量降低当前指标": "A negative derivative means the metric decreases as the control increases", "单目标约束优化": "Constrained optimization", "最小化叶面坐标均方误差": "Surface MSE", "最小化弦向曲率光顺能量": "Chordwise curvature energy", "最小化参数距离平方的一半": "Squared parameter distance / 2", "面积与厚度比下限": "Minimum area and thickness ratios", "开始优化": "Optimize", "返回优化前": "Restore initial design", "多目标": "Multi-objective", "约束": "constraint", "权衡叶面形状误差与曲率能量": "Balance shape error and curvature energy", "点击散点回放对应几何": "Select a point to inspect its shape", "计算": "Compute", "点前沿": "points", "代理模型": "Surrogate", "采样": "Sample", "立方核": "Cubic kernel", "拟合并评估": "Fit and evaluate", "组合设计语言编译器": "Compose controls", "实时构造": "Build", "并支持跨转子共享变量": "with shared rotor controls", "顺序组合": "Sequential", "显式叠加": "Additive", "耦合全部转子": "Link rotors", "添加设计项": "Add control", "编译并预览": "Preview", "几何质量与核验状态": "Geometry checks", "待计算": "Ready", "本课核心内容": "In this lesson", "三维视图基于真实几何采样生成": "3D views use sampled surfaces", "全部定量指标": "Metrics", "梯度和导出均采用原始": "gradients and exports use original", "坐标计算": "coordinates", "数据文件": "Data files", "转子前掠与静子弯曲": "Rotor sweep and stator lean", "截面厚度": "Section thickness", "从表面载荷返回设计梯度": "Surface loads to design gradients", "端壁与间隙": "Endwalls and clearance", "叶轮与分流叶片的周期干涉": "Impeller and splitter contact", "三级转子共享扭转角": "Shared twist across three rotors", "几何约束与": "Constraints and", "取舍": "trade-offs", "末级转子代理模型与几何复核": "Surrogate design and verification", "弯曲": "Lean", "扭转": "Twist", "厚度": "Thickness", "前缘": "Leading edge", "尾缘": "Trailing edge", "交叉项": "Interaction", "灵敏度": "Sensitivity", "滑块": "Slider", "数值": "Value", "锁定": "Lock", "冻结": "Freeze", "锁": "Lock", "归一化": "Normalized", "移除": "Remove", "离线": "Offline", "接触": "Contact", "侵入": "Penetration", "加密": "Refine", "低于": "Below", "无周期": "No neighbour", "构型": "Machine", "对象": "Blade", "分流": "Splitter", "主叶": "Main", "周期最小距": "Pitch gap", "教学预设": "Preset", "位移幅值": "Displacement", "弦向曲率": "Chord curvature", "平移": "Pan", "显示位移": "Display scale", "仅用于视觉放大": "visual only", "停止": "Stop", "计算失败": "Calculation failed", "最小面积比": "Min. area ratio", "最小厚度比": "Min. thickness ratio", "节点间端壁误差": "Wall residual", "周期叶片距离": "Periodic distance", "无周期副本": "No neighbour", "喉道最小开口": "Throat opening", "检测到接触": "Contact", "端壁侵入": "Wall penetration", "低于优化下限": "Below limit", "导出需加密": "Refine for export", "采样满足": "Sample passed", "弦向端壁误差分布": "Wall residual along chord", "当前值": "Value", "计算中": "Computing", "请调整参数": "Edit a control", "已同步": "Updated", "采样与周期检查完成": "Sampling and pitch check complete", "异常": "Error", "运行中心差分复核": "Checking central differences", "变量": "Variable", "解析": "Analytic", "中心差分": "Central difference", "误差": "Error", "步长": "Step", "最大绝对误差": "Max. absolute error", "差分复核完成": "Check complete", "最大误差": "Max. error", "求解中": "Solving", "收敛曲线": "Convergence", "步": "Step", "已收敛": "Converged", "未收敛": "Not converged", "末步目标": "Final objective", "求解未收敛": "Solver did not converge", "保留原设计": "Original retained", "计算多目标": "Computing", "前沿": "front", "点击蓝色": "Select a blue", "解点回放几何": "point to view geometry", "前沿完成": "Front complete", "个非支配点": "non-dominated points", "采样并拟合": "Sampling and fitting", "样本": "Samples", "最小样本值": "Best sample", "代理模型拟合完成": "Surrogate fitted", "编译自定义设计语言": "Building controls", "组合变量": "Combined variables", "自定义设计已渲染": "Design ready", "几何版本不一致": "Geometry mismatch", "请选择匹配的配方文件": "Choose a matching design", "加密端壁并回读": "Refining and reloading", "回读通过": "Verified", "弦向点": "chord points", "间隙误差": "Gap error", "节点误差": "Node error", "生成并导出": "Exporting", "实体": "solid", "导出完成": "Exported", "拟合误差": "Fit error", "体积": "Volume", "工况": "Operating point", "排": "rows", "主叶片": "Main blade", "分流叶片": "Splitter", "转速": "Speed", "叶片改型": "Blade design", "下载": "Download", "恢复初始设置": "Reset", "选择构型": "Machine", "实际位移": "Displacement", "白线为所选截面": "Selected section in white", "控制量": "Controls", "查看原型": "Baseline", "截面位移放大": "Section scale", "实际比例": "True scale", "原型和改型的截面投影": "Section projection", "全叶身最大位移": "Peak displacement", "如何在": "How to use", "中复现这次改型": "to reproduce this design", "叶尖掠量": "Tip sweep", "中部弯量": "Midspan lean", "扭转角": "Twist", "增厚量": "Thickness", "中弧线偏移": "Camber shift", "局部增厚量": "Local thickening", "返回改型": "Modified", "当前截面最大位移": "Section peak", "截面放大仅用于观察": "Visual scale only", "端壁目标间隙最大残差": "Peak clearance error", "每个案例预先计算": "Precomputed at", "个幅值": "settings", "截面是局部平面投影": "Local section projection", "位移取三维距离": "3D displacement", "完整路径见": "See", "机型与方案": "Machines", "叶片三维视图": "3D view", "沿": "Along", "轴排列的叶片": "axis", "镜头": "Camera", "视图控制": "View controls", "正在载入叶片": "Loading", "测量与检查": "Measurements", "此离线视图需要启用": "Enable", "启动": "Launch", "或运行": "or run", "本机": "Local", "计算内核": "Kernel", "旋转": "Rotate", "实时": "Live", "原始": "Original", "本地": "Local", "坐标表": "coordinates", "份": "files", "参数作用于当前选中叶身": "Controls affect the selected blade", "跨切换与刷新自动保留": "Changes persist across views and reloads", "离线模式已就绪（全部 6 套构型与三维渲染可直接使用）。如需实时改型、梯度验证、优化与导出，请双击": "Explore all six machines offline. For live editing, gradients and export, run", "与": " and ", "和": " and ", "前掠转子叶尖并弯曲静子中部；比较 sequence 与 add 组合顺序，导出 geomTurbo 与 STEP。": "Sweep the rotor tip and lean the stator. Compare sequential and additive controls, then export geomTurbo and STEP.", "对比 CST、B 样条与 Hicks-Henne 截面参数化，以及九项重建误差指标。": "Compare CST, B-spline and Hicks-Henne sections using nine reconstruction errors.", "验证吸力面位移对掠扭的解析 JVP/VJP 对偶性与多步长中心差分。": "Verify sweep and twist derivatives by adjoint duality and centered differences.", "在多段复杂端壁上执行隐式滑移求根与角点感知自适应加密。": "Solve for wall sliding and refine near segment corners.", "离心叶轮与分流叶片五级干涉检查、喉道计算及间隙约束设计。": "Check impeller and splitter clearance, periodic contact and throat opening.", "多级压气机跨排变量绑定、比例耦合与设计配方保存恢复。": "Share twist across three rotors on one shaft. Save and replay a design.", "真实喉道面积与曲率能量的 ε-约束多目标 Pareto 前沿权衡。": "Compare throat area and curvature energy on a constrained Pareto front.", "21 排大构型批量求值、Sobol/LHS 采样与 RBF/Kriging 代理优化。": "Sample 21 rows with Sobol or LHS and fit an RBF or Kriging surrogate.", "叶尖前掠": "Tip sweep", "正值使叶尖向上游移动。比较叶根和叶尖，观察掠量如何沿叶高增加。": "Positive values move the tip upstream. Compare root and tip.", "分流叶片弯曲": "Splitter lean", "只改分流叶片。切到中部截面，观察正周向位移。主叶片不参与改型。": "Inspect the midspan of the splitter. The main blade stays fixed.", "周向厚度": "Circumferential thickness", "比较两侧叶面的移动方向。正值增厚，叶根控制量是叶尖的一半。": "Positive values increase thickness. Root amplitude is half the tip value.", "截面扭转": "Section twist", "观察前缘与尾缘的相对移动。转角相同，各点到转轴的距离不同。": "Compare edge motion at different distances from the twist axis.", "静叶中弧线": "Stator camber", "比较前后段的周向位移。Hicks–Henne 函数的峰值设在 38% 弦向参数处。": "A Hicks-Henne bump peaks at 38% chord.", "第二级局部增厚": "Stage 2 thickening", "只改第二级转子。增厚函数在 68% 弦向参数处达到峰值，向两端衰减。": "The second rotor thickens near 68% chord.", "第三级静叶弯曲": "Stage 3 stator lean", "对比中部与两个端部。弯曲控制量在叶高中部最大，端部为零。": "Lean peaks at midspan and vanishes at both ends.", "末级转子后掠": "Last rotor sweep", "负值使叶尖向下游移动。对照 Stage 35，判断掠量的符号如何改变方向。": "Negative sweep moves the tip downstream. Compare Stage 35.", "离线模式已就绪（全部 6 套构型与三维渲染可直接使用）。如需实时改型、梯度验证、优化与导出，请运行": "Six machines are available offline. For live editing, derivatives and export, run", "采样自交": "Sampled self-intersection", "两侧叶面相交": "Surface crossing", "连续自交": "Continuous self-intersection", "周期间隙采样": "Sampled pitch gap", "连续周期间隙": "Continuous pitch gap", "分流间隙": "Splitter gap", "相邻排固定相位": "Adjacent row, fixed phase", "相邻排全相位": "Adjacent row, all phases", "端壁节点间隙": "Wall gap at nodes", "端壁节点间插值": "Wall gap between nodes", "端壁穿透": "Wall penetration", "叶道喉部": "Passage throat", "通过": "Pass", "未通过": "Fail", "待核验": "Pending"};
+  const words = {"切换构型": "Select machine", "工作模式": "Mode", "教学案例": "Tutorials", "参数设计": "Design", "撤销": "Undo", "重做": "Redo", "离线浏览": "Offline", "本机计算": "Local", "连接本机内核": "Connect", "上一课": "Previous", "下一课": "Next", "打开设计": "Open", "保存设计": "Save", "导出": "Export ", "教学构型": "Machines", "套真实几何": "machines", "改型变量": "Controls", "改型": "Modified", "原型": "Baseline", "个叶身": "blades", "叶身": "Blade", "显示范围": "View", "单叶": "Blade", "单节距": "Pitch", "多节距": "Sector", "整环": "Annulus", "着色模式": "Color", "几何着色": "Geometry", "位移云图": "Displacement", "曲率云图": "Curvature", "灵敏度云图": "Sensitivity", "位移放大": "Deformation scale", "真实比例": "True scale", "位移": "Displacement", "等轴测": "Isometric", "等轴": "Iso", "正视": "Front", "正": "Front", "侧视": "Side", "侧": "Side", "俯视": "Top", "俯": "Top", "分屏对比": "Compare", "分屏": "Split", "端壁": "Walls", "位移矢量": "Vectors", "矢量": "Vectors", "原型虚线": "Dashed baseline", "原型线": "Baseline", "复位视角": "Reset view", "复位": "Reset", "拖动旋转": "Drag to rotate", "右键": "Right drag", "拖动平移": "Drag to pan", "滚轮缩放": "Scroll to zoom", "环视": "Orbit", "扫描叶高": "Scan span", "叶高": "Span", "子午流道": "Meridional view", "蓝色为所选叶排": "Selected row in blue", "等比例": "True scale", "截面对比": "Section comparison", "梯度": "Gradient", "优化": "Optimize", "自定义": "Custom", "方案": "Preset", "切换物理": "Physical", "归一化显示": "Normalized", "物理量": "Physical", "本课": "Lesson", "其余": "Other", "项设计变量": "controls", "中弧线": "Camber", "凸起": "Bump", "前尾缘": "Edges", "展向分布预览": "Span law", "前掠": "Sweep", "阶控制点": "control points", "拖动调整": "Drag to edit", "只看原型": "Baseline only", "正前掠朝上游": "Positive sweep is upstream", "锁定时优化冻结该变量": "Lock a variable to hold it fixed during optimization", "平均位移平方": "Mean squared displacement", "面积比": "Area ratio", "平滑最小值": "Smooth minimum", "厚度比": "Thickness ratio", "三维灵敏度云图变量": "Sensitivity variable", "独立差分复核": "Check by finite differences", "下载梯度": "Download gradient", "解析导数含端壁隐函数滑移项": "Derivatives include implicit wall sliding", "负值表示增加变量降低当前指标": "A negative derivative means the metric decreases as the control increases", "单目标约束优化": "Constrained optimization", "最小化叶面坐标均方误差": "Surface MSE", "最小化离散弯曲能": "Discrete bending energy", "最小化参数距离平方的一半": "Squared parameter distance / 2", "面积与厚度比下限": "Minimum area and thickness ratios", "开始优化": "Optimize", "返回优化前": "Restore initial design", "多目标": "Multi-objective", "约束": "constraint", "权衡叶面形状误差与曲率能量": "Balance shape error and curvature energy", "点击散点回放对应几何": "Select a point to inspect its shape", "计算": "Compute", "点前沿": "points", "代理模型": "Surrogate", "采样": "Sample", "立方核": "Cubic kernel", "拟合并评估": "Fit and evaluate", "组合设计语言编译器": "Compose controls", "实时构造": "Build", "并支持跨转子共享变量": "with shared rotor controls", "顺序组合": "Sequential", "显式叠加": "Additive", "耦合全部转子": "Link rotors", "添加设计项": "Add control", "编译并预览": "Preview", "几何质量与核验状态": "Geometry checks", "待计算": "Ready", "本课核心内容": "In this lesson", "三维视图基于真实几何采样生成": "3D views use sampled surfaces", "全部定量指标": "Metrics", "梯度和导出均采用原始": "gradients and exports use original", "坐标计算": "coordinates", "数据文件": "Data files", "转子前掠与静子弯曲": "Rotor sweep and stator lean", "截面厚度": "Section thickness", "从表面载荷返回设计梯度": "Surface loads to design gradients", "端壁与间隙": "Endwalls and clearance", "叶轮与分流叶片的周期干涉": "Impeller and splitter contact", "三级转子共享扭转角": "Shared twist across three rotors", "几何约束与": "Constraints and", "取舍": "trade-offs", "末级转子代理模型与几何复核": "Surrogate design and verification", "弯曲": "Lean", "扭转": "Twist", "厚度": "Thickness", "前缘": "Leading edge", "尾缘": "Trailing edge", "交叉项": "Interaction", "灵敏度": "Sensitivity", "滑块": "Slider", "数值": "Value", "锁定": "Lock", "冻结": "Freeze", "锁": "Lock", "归一化": "Normalized", "移除": "Remove", "离线": "Offline", "接触": "Contact", "侵入": "Penetration", "加密": "Refine", "低于": "Below", "无周期": "No neighbour", "构型": "Machine", "对象": "Blade", "分流": "Splitter", "主叶": "Main", "周期最小距": "Pitch gap", "教学预设": "Preset", "位移幅值": "Displacement", "弦向曲率": "Chord curvature", "平移": "Pan", "显示位移": "Display scale", "仅用于视觉放大": "visual only", "停止": "Stop", "计算失败": "Calculation failed", "最小面积比": "Min. area ratio", "最小厚度比": "Min. thickness ratio", "节点间端壁误差": "Wall residual", "周期叶片距离": "Periodic distance", "无周期副本": "No neighbour", "喉道最小开口": "Throat opening", "检测到接触": "Contact", "端壁侵入": "Wall penetration", "低于优化下限": "Below limit", "导出需加密": "Refine for export", "采样满足": "Sample passed", "弦向端壁误差分布": "Wall residual along chord", "当前值": "Value", "计算中": "Computing", "请调整参数": "Edit a control", "已同步": "Updated", "采样与周期检查完成": "Sampling and pitch check complete", "异常": "Error", "运行中心差分复核": "Checking central differences", "变量": "Variable", "解析": "Analytic", "中心差分": "Central difference", "误差": "Error", "步长": "Step", "最大绝对误差": "Max. absolute error", "差分复核完成": "Check complete", "最大误差": "Max. error", "求解中": "Solving", "收敛曲线": "Convergence", "步": "Step", "已收敛": "Converged", "未收敛": "Not converged", "末步目标": "Final objective", "求解未收敛": "Solver did not converge", "保留原设计": "Original retained", "计算多目标": "Computing", "前沿": "front", "点击蓝色": "Select a blue", "解点回放几何": "point to view geometry", "前沿完成": "Front complete", "个非支配点": "non-dominated points", "采样并拟合": "Sampling and fitting", "样本": "Samples", "最小样本值": "Best sample", "代理模型拟合完成": "Surrogate fitted", "编译自定义设计语言": "Building controls", "组合变量": "Combined variables", "自定义设计已渲染": "Design ready", "几何版本不一致": "Geometry mismatch", "请选择匹配的配方文件": "Choose a matching design", "加密端壁并回读": "Refining and reloading", "回读通过": "Verified", "弦向点": "chord points", "间隙误差": "Gap error", "节点误差": "Node error", "生成并导出": "Exporting", "实体": "solid", "导出完成": "Exported", "拟合误差": "Fit error", "体积": "Volume", "工况": "Operating point", "排": "rows", "主叶片": "Main blade", "分流叶片": "Splitter", "转速": "Speed", "叶片改型": "Blade design", "下载": "Download", "恢复初始设置": "Reset", "选择构型": "Machine", "实际位移": "Displacement", "白线为所选截面": "Selected section in white", "控制量": "Controls", "查看原型": "Baseline", "截面位移放大": "Section scale", "实际比例": "True scale", "原型和改型的截面投影": "Section projection", "全叶身最大位移": "Peak displacement", "如何在": "How to use", "中复现这次改型": "to reproduce this design", "叶尖掠量": "Tip sweep", "中部弯量": "Midspan lean", "扭转角": "Twist", "增厚量": "Thickness", "中弧线偏移": "Camber shift", "局部增厚量": "Local thickening", "返回改型": "Modified", "当前截面最大位移": "Section peak", "截面放大仅用于观察": "Visual scale only", "端壁目标间隙最大残差": "Peak clearance error", "每个案例预先计算": "Precomputed at", "个幅值": "settings", "截面是局部平面投影": "Local section projection", "位移取三维距离": "3D displacement", "完整路径见": "See", "机型与方案": "Machines", "叶片三维视图": "3D view", "沿": "Along", "轴排列的叶片": "axis", "镜头": "Camera", "视图控制": "View controls", "正在载入叶片": "Loading", "测量与检查": "Measurements", "此离线视图需要启用": "Enable", "启动": "Launch", "或运行": "or run", "本机": "Local", "计算内核": "Kernel", "旋转": "Rotate", "实时": "Live", "原始": "Original", "本地": "Local", "坐标表": "coordinates", "份": "files", "参数作用于当前选中叶身": "Controls affect the selected blade", "跨切换与刷新自动保留": "Changes persist across views and reloads", "离线模式已就绪（全部 6 套构型与三维渲染可直接使用）。如需实时改型、梯度验证、优化与导出，请双击": "Explore all six machines offline. For live editing, gradients and export, run", "与": " and ", "和": " and ", "前掠转子叶尖并弯曲静子中部；比较 sequence 与 add 组合顺序，导出 geomTurbo 与 STEP。": "Sweep the rotor tip and lean the stator. Compare sequential and additive controls, then export geomTurbo and STEP.", "对比 CST、B 样条与 Hicks-Henne 截面参数化，以及九项重建误差指标。": "Compare CST, B-spline and Hicks-Henne sections using nine reconstruction errors.", "验证吸力面位移对掠扭的解析 JVP/VJP 对偶性与多步长中心差分。": "Verify sweep and twist derivatives by adjoint duality and centered differences.", "在多段复杂端壁上执行隐式滑移求根与角点感知自适应加密。": "Solve for wall sliding and refine near segment corners.", "离心叶轮与分流叶片五级干涉检查、喉道计算及间隙约束设计。": "Check impeller and splitter clearance, periodic contact and throat opening.", "多级压气机跨排变量绑定、比例耦合与设计配方保存恢复。": "Share twist across three rotors on one shaft. Save and replay a design.", "真实喉道面积与曲率能量的 ε-约束多目标 Pareto 前沿权衡。": "Compare throat area and curvature energy on a constrained Pareto front.", "21 排大构型批量求值、Sobol/LHS 采样与 RBF/Kriging 代理优化。": "Sample 21 rows with Sobol or LHS and fit an RBF or Kriging surrogate.", "叶尖前掠": "Tip sweep", "正值使叶尖向上游移动。比较叶根和叶尖，观察掠量如何沿叶高增加。": "Positive values move the tip upstream. Compare root and tip.", "分流叶片弯曲": "Splitter lean", "只改分流叶片。切到中部截面，观察正周向位移。主叶片不参与改型。": "Inspect the midspan of the splitter. The main blade stays fixed.", "周向厚度": "Circumferential thickness", "比较两侧叶面的移动方向。正值增厚，叶根控制量是叶尖的一半。": "Positive values increase thickness. Root amplitude is half the tip value.", "截面扭转": "Section twist", "观察前缘与尾缘的相对移动。转角相同，各点到转轴的距离不同。": "Compare edge motion at different distances from the twist axis.", "静叶中弧线": "Stator camber", "比较前后段的周向位移。Hicks–Henne 函数的峰值设在 38% 弦向参数处。": "A Hicks-Henne bump peaks at 38% chord.", "第二级局部增厚": "Stage 2 thickening", "只改第二级转子。增厚函数在 68% 弦向参数处达到峰值，向两端衰减。": "The second rotor thickens near 68% chord.", "第三级静叶弯曲": "Stage 3 stator lean", "对比中部与两个端部。弯曲控制量在叶高中部最大，端部为零。": "Lean peaks at midspan and vanishes at both ends.", "末级转子后掠": "Last rotor sweep", "负值使叶尖向下游移动。对照 Stage 35，判断掠量的符号如何改变方向。": "Negative sweep moves the tip downstream. Compare Stage 35.", "离线模式已就绪（全部 6 套构型与三维渲染可直接使用）。如需实时改型、梯度验证、优化与导出，请运行": "Six machines are available offline. For live editing, derivatives and export, run", "采样自交": "Sampled self-intersection", "两侧叶面相交": "Surface crossing", "连续自交": "Continuous self-intersection", "周期间隙采样": "Sampled pitch gap", "连续周期间隙": "Continuous pitch gap", "分流间隙": "Splitter gap", "相邻排固定相位": "Adjacent row, fixed phase", "相邻排全相位": "Adjacent row, all phases", "端壁节点间隙": "Wall gap at nodes", "端壁节点间插值": "Wall gap between nodes", "端壁穿透": "Wall penetration", "叶道喉部": "Passage throat", "通过": "Pass", "未通过": "Fail", "待核验": "Pending"};
   const pattern = new RegExp(Object.keys(words).sort((a,b)=>b.length-a.length).map(k=>k.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|'),'g');
   const original = new WeakMap();
   let en = new URLSearchParams(location.search).get('lang');

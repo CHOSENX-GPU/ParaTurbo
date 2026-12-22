@@ -40,7 +40,7 @@ shutil.copytree(
     dirs_exist_ok=True,
     ignore=shutil.ignore_patterns(".ipynb_checkpoints", "__pycache__"),
 )
-for name in ("worker.js", "bridge.py", "site.js", "site.css", "formats.html"):
+for name in ("worker.js", "bridge.py", "site.js", "workspace.js", "site.css", "formats.html"):
     shutil.copyfile(ROOT / "web" / name, OUT / name)
 page = (ROOT / "ParaTurbo.html").read_text("utf8")
 assert set(json.loads(page.split("const D = ")[1].split(";\n")[0])["names"]) == set(CASES)
@@ -52,6 +52,7 @@ page = page.replace(
     "</head>",
     '<link rel="icon" href="logo.svg">'
     '<link rel="stylesheet" href="site.css">'
+    '<script src="workspace.js"></script>'
     '<script src="site.js"></script></head>',
 )
 (OUT / "index.html").write_text(page, encoding="utf8")

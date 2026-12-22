@@ -16,7 +16,7 @@ from paraturbo.constraints.interference import passage_throat
 from paraturbo.design.functionals import curvature_smoothness_functional
 from paraturbo.design.parametric import Design, Variable
 from paraturbo.export.step import write_step
-from paraturbo.optimization import Problem, epsilon_constraint, sample_lhs
+from paraturbo.optimization import Problem, nondominated, sample_lhs
 from paraturbo.optimization.surrogate import KrigingModel, RBFModel
 
 
@@ -25,6 +25,13 @@ def _loss(surface, reference):
     delta = surface.xyz - reference
     scale = 1e6 / (delta.size // 3)
     return float(scale * np.sum(delta**2)), surface.vjp(2 * scale * delta)
+
+
+def _bending(v, surface):
+    # Use mm² for both objectives, including the constraint Jacobian.
+    value, gradient = curvature_smoothness_functional(v, surface)
+    return 1e6 * value, 1e6 * gradient
+
 
 
 def _chord_curvature(xyz):
@@ -83,7 +90,7 @@ class Viewer:
         bindings = {key: vars_list}
         if payload.get("couple_all_rotors"):
             for r in m.rows:
-                if r.id.startswith("R") and r.id != r_obj.id:
+                if r.rpm and r.id != r_obj.id:
                     bindings[f"{r.id}/{r.body(0).id}"] = vars_list
         design = Design(m, bindings, fixed=fixed or None, combine=combine)
         return design.physical(key=key, span=13, chord=33)
@@ -115,15 +122,25 @@ class Viewer:
         if action == "/compile_custom":
             f = self._custom_strip(m, payload)
             x = f.design.vector(payload.get("x", f.design.pack().tolist()))
-            a = f(x)
+            siblings = [
+                (b.id, self.strip(name, row, j).baseline, m.rows[row].periodicity)
+                for j, b in enumerate(m.rows[row].bodies) if j != body
+            ]
+            check = f.check(x, neighbors=siblings)
+            a = check.surface
             return {
+                "contact": bool(check.contacts),
+                "maximum": float(1000 * np.linalg.norm(a.xyz - a.baseline, axis=-1).max()),
                 "names": list(f.design.names),
                 "xyz": a.xyz.tolist(),
                 "base": a.baseline.tolist(),
                 "variables": f.design.describe_variables(),
                 "mse": _loss(a, a.baseline)[0],
             }
-        f = self.strip(name, row, body)
+        if action in ("/verified", "/export_step", "/save") and payload.get("terms"):
+            f = self._custom_strip(m, payload)
+        else:
+            f = self.strip(name, row, body)
         d = f.design
         x = d.vector(payload["x"])
         lo, hi = d.limits
@@ -180,7 +197,7 @@ class Viewer:
                 target = active_f(active_x).xyz
                 result = problem.solve(start, objective=lambda _, s: _loss(s, target))
             elif payload.get("objective") == "smooth":
-                result = problem.solve(start, objective=curvature_smoothness_functional)
+                result = problem.solve(start, objective=_bending)
             else:
                 result = problem.solve(start)
             full_x = x.copy() if fixed else result.x.copy()
@@ -193,34 +210,90 @@ class Viewer:
             n_pts = max(3, min(int(payload.get("n_points", 5)), 9))
             problem = Problem(f, x, area_min=minimum, thickness_min=minimum)
             target_xyz = f(x).xyz
-            f1 = lambda _x, s: _loss(s, target_xyz)  # noqa: E731
-            f2 = curvature_smoothness_functional
-            front = epsilon_constraint(problem, np.zeros_like(x), [f1, f2], n_points=n_pts)
+            def shape(_v, surface):
+                return _loss(surface, target_xyz)
+
+            anchor = problem.solve(x, objective=shape)
+            smooth = problem.solve(x, objective=_bending)
+            if not anchor.success or not smooth.success:
+                raise ValueError("No converged endpoints. Check the area and thickness limits.")
+            low = _bending(smooth.x, f(smooth.x))[0]
+            high = _bending(anchor.x, f(anchor.x))[0]
+            candidates = [smooth.x, anchor.x]
+            start = smooth.x
+            for limit in np.linspace(low, high, n_pts)[1:-1]:
+                def constraint(v, surface, bound=limit):
+                    value, grad = _bending(v, surface)
+                    return bound - value, -grad
+
+                solution = problem.solve(start, objective=shape,
+                                         extra_constraints=[{"fun": constraint}])
+                if solution.success and constraint(solution.x, f(solution.x))[0] >= -1e-10:
+                    start = solution.x
+                    candidates.append(start)
+            values, designs = [], []
+            for point in candidates:
+                surface = f(point)
+                pair = [shape(point, surface)[0], _bending(point, surface)[0]]
+                if pair not in values:
+                    values.append(pair)
+                    designs.append(point)
+            idx = np.flatnonzero(nondominated(values))
+            idx = idx[np.argsort(np.asarray(values)[idx, 0])]
             return {
-                "x": front.x.tolist(),
-                "values": front.values.tolist(),
-                "labels": ["Shape MSE [mm²]", "Curvature Energy [m²]"],
+                "x": np.asarray(designs)[idx].tolist(),
+                "values": np.asarray(values)[idx].tolist(),
+                "labels": ["Shape MSE [mm²]", "Bending energy [mm²]"],
             }
         if action == "/surrogate":
             n_samp = max(12, min(int(payload.get("n_samples", 14)), 24))
             kind = str(payload.get("model", "rbf"))
-            lo_b, hi_b = d.limits
+            axes = payload.get("axes", list(range(len(x))))
+            if len(set(axes)) != len(axes) or not axes or not set(axes) <= set(range(len(x))):
+                raise ValueError("Select distinct design variables.")
+
+            def expand(point):
+                full = x.copy()
+                full[axes] = point
+                return full
+
+            lo_b, hi_b = (a[axes] for a in d.limits)
             Xs = sample_lhs((lo_b, hi_b), n_samp, seed=42)
             target_xyz = f(x).xyz
-            ys = np.array([_loss(f(pt), target_xyz)[0] for pt in Xs], dtype=float)
+            ys = np.array([_loss(f(expand(pt)), target_xyz)[0] for pt in Xs], dtype=float)
             if kind == "kriging":
                 mdl = KrigingModel(Xs, ys, optimize_hyperparams=False)
                 rmse = mdl.loo_rmse
             else:
                 mdl = RBFModel(Xs, ys)
                 rmse = mdl.loo_rmse
+            from scipy.optimize import minimize
+
+            def prediction(point):
+                if kind == "kriging":
+                    mean, _, grad, _ = mdl.predict_with_grad(point)
+                    return mean, grad
+                return mdl.value_and_gradient(point)
+
+            # Optimize the inexpensive model, then evaluate the actual surface.
+            runs = [minimize(prediction, Xs[i], jac=True, method="L-BFGS-B",
+                             bounds=list(zip(lo_b, hi_b, strict=True)))
+                    for i in np.argsort(ys)[:3]]
+            proposals = [r for r in runs if r.success and np.isfinite(r.fun)]
+            if not proposals:
+                raise ValueError("Surrogate minimization did not converge.")
+            candidate = min(proposals, key=lambda r: r.fun)
+            actual = _loss(f(expand(candidate.x)), target_xyz)[0]
             return {
                 "model": kind,
+                "predicted": float(candidate.fun),
+                "actual": actual,
+                "candidate": expand(candidate.x).tolist(),
                 "n_samples": n_samp,
                 "loo_rmse": None if rmse is None else float(rmse),
                 "values": ys.tolist(),
                 "best_value": float(np.min(ys)),
-                "best_x": Xs[int(np.argmin(ys))].tolist(),
+                "best_x": expand(Xs[int(np.argmin(ys))]).tolist(),
             }
         if action == "/export_step":
             skin = f(x).skin()
