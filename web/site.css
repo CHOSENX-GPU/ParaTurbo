@@ -112,7 +112,8 @@ h2,.right h2{font-size:15px;letter-spacing:-.2px;font-weight:600}
 body.inFlight header:after{content:"";position:absolute;bottom:-1px;height:2px;width:30%;left:0;background:linear-gradient(90deg,transparent,#465de2,transparent);animation:progress 1.5s infinite ease-in-out}
 @keyframes progress{from{transform:translateX(-100%)}to{transform:translateX(330%)}}
 body.sampling .right :is(#metrics,.keyMetrics,#vstatusList){opacity:.45}
-body.sampling #status{visibility:hidden}
+body.sampling #status{color:#5563ba;background:#f0f2ff}
+body.sampling :is(#metrics,#gapSparkWrap,#vstatusList,#bars,.keyMetrics){visibility:hidden}
 .right{scroll-margin-top:130px}
 #termList .term-row{grid-template-columns:minmax(62px,1.4fr) minmax(48px,1fr) 54px 48px 22px}
 #termList input{font-variant-numeric:tabular-nums}

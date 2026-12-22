@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import yaml
 from numpy.typing import ArrayLike
-from scipy.interpolate import CubicSpline
 
 from paraturbo.errors import ExportError, GeometryError, ReadError, SettingsError
 from paraturbo.geometry.fit import SIDES, BladeSurface, TrailingEdge, _distance
@@ -120,6 +119,8 @@ def sample_wall(points: ArrayLike, linear: bool = False) -> np.ndarray:
     if linear or len(points) == 2:
         dense = np.stack([np.interp(stations, arc, axis) for axis in points.T], axis=-1)
     else:
+        from scipy.interpolate import CubicSpline
+
         dense = CubicSpline(arc, points, bc_type="natural", axis=0)(stations)
     dense[[0, -1]] = points[[0, -1]]
     return dense

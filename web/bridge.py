@@ -10,11 +10,26 @@ from pathlib import Path
 import numpy as np
 
 import paraturbo as pt
-from paraturbo.visualization.server import Viewer
 
 LIMIT = 64 * 1024**2
 machines = {}
-viewer = Viewer(machines=machines)
+viewer = None
+
+
+def prepare():
+    """Keep SciPy and the optimizer off the file validation path."""
+    global viewer
+    if viewer is None:
+        from paraturbo.visualization.server import Viewer
+
+        viewer = Viewer(machines=machines)
+
+
+def preview(payload):
+    """Expose the contiguous double buffer directly to the browser worker."""
+    args = json.loads(payload)
+    strip = viewer.strip(args["name"], args["row"], args["body"])
+    return np.ascontiguousarray(strip.coordinates(args["x"]), dtype=np.float64)
 
 
 def unpack(raw, folder):
@@ -98,7 +113,8 @@ def register(name, kind, buf):
 def evaluate(action, payload):
     """Use the same numerical entry point as the local viewer."""
     if action == "accept":
-        viewer.strip.cache_clear()
+        if viewer is not None:
+            viewer.strip.cache_clear()
         machines["local"] = machines.pop("candidate")
         return "true"
     return json.dumps(viewer.evaluate("/" + action, json.loads(payload)), allow_nan=False)

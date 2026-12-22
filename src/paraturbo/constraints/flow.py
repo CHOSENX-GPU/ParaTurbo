@@ -33,7 +33,9 @@ class _Wall:
         self.d = d[keep]
         self.length = np.linalg.norm(self.d, axis=1)
         self.normal = sign * np.column_stack((-self.d[:, 1], self.d[:, 0])) / self.length[:, None]
-        self.tree = cKDTree(points)
+        self.tree = cKDTree(np.vstack([self.a, points[-1]]))
+        self.half_longest = 0.5 * self.length.max()
+        self.roundoff = 32 * np.finfo(float).eps * max(np.abs(points).max(), self.length.max())
         self.lower = np.minimum(self.a, self.a + self.d)
         self.upper = np.maximum(self.a, self.a + self.d)
         # Only track true polyline vertices and segment joins as potential corners,
@@ -67,6 +69,32 @@ class _Wall:
         normal = np.empty_like(p, dtype=float)
         if n_pts == 0:
             return dist.reshape(points.shape[:-1]), normal.reshape(points.shape)
+        # Let b be the nearest vertex distance. The closest segment either ends
+        # at a nearest vertex or has an interior perpendicular foot. In the latter
+        # case its nearer vertex lies within hypot(b, length/2) by Pythagoras.
+        # Only use a bounded candidate set when the last vertex proves coverage.
+        # Sort incident segment indices so argmin retains the original tie rule.
+        if n_pts <= 8192:
+            for k in (6, 24):
+                radius, vertex = self.tree.query(p, k=k)
+                bound = np.hypot(radius[:, 0], self.half_longest)
+                pad = self.roundoff + 32 * np.finfo(float).eps * bound
+                if np.any(radius[:, -1] <= bound + pad):
+                    continue
+                vertex = np.where(radius <= (bound + pad)[:, None], vertex, vertex[:, :1])
+                ids = np.sort(np.clip(np.column_stack((vertex - 1, vertex)),
+                                      0, len(self.a) - 1), axis=1)
+                d = self.d[ids]
+                delta = p[:, None] - self.a[ids]
+                t = np.clip(np.einsum("nkd,nkd->nk", delta, d) / self.length[ids]**2, 0, 1)
+                delta -= t[..., None] * d
+                ix = np.arange(n_pts), np.einsum("nkd,nkd->nk", delta, delta).argmin(1)
+                vec = delta[ix]
+                normal = self.normal[ids[ix]]
+                dist = np.copysign(np.linalg.norm(vec, axis=1), _dot(vec, normal))
+                corner = ((t[ix] == 0) | (t[ix] == 1)) & (dist != 0)
+                normal[corner] = vec[corner] / dist[corner, None]
+                return dist.reshape(points.shape[:-1]), normal.reshape(points.shape)
         # Spatially localize queries by axial order so each tile's search box
         # covers only adjacent wall segments, yielding exact nearest features.
         order = np.argsort(p[:, 0], kind="mergesort")
@@ -588,6 +616,15 @@ class PhysicalBlade:
         else:
             raise GeometryError("Endwall projection failed to converge.")
         return h, gaps, normals, before
+
+    def coordinates(self, x):
+        """Evaluate the same wall-constrained XYZ without forming derivatives."""
+        if self.design.combine != "add":
+            return self(x).xyz
+        coefficients = self.design._coordinates(self.key, self.design.vector(x), derivative=False)
+        free = self.base + np.tensordot(coefficients, self.fields, axes=1)
+        h = self._slide(free)[0]
+        return cartesian(self._blend(free, h))
 
     def __call__(self, x):
         """Evaluate fixed material edits and implicit sliding derivatives."""

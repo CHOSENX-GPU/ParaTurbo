@@ -5,7 +5,6 @@ from collections.abc import Iterator, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.interpolate import CubicSpline
 
 from paraturbo.errors import GeometryError
 from paraturbo.geometry.fit import SIDES as SIDES
@@ -206,6 +205,8 @@ class SectionCut:
     def __init__(self, row: BladeRow, side: str, u: Array, xyz: Array, span: Array) -> None:
         self.side = side
         self.u = u
+        from scipy.interpolate import CubicSpline
+
         self.z = CubicSpline(u, xyz[:, 2])
         self.span = CubicSpline(u, span)
         turns = self.z.derivative().roots(extrapolate=False)

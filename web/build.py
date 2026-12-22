@@ -1,5 +1,6 @@
 """Build the static viewer with the same Python sources as the installed package."""
 
+import hashlib
 import json
 import shutil
 import sys
@@ -40,8 +41,20 @@ shutil.copytree(
     dirs_exist_ok=True,
     ignore=shutil.ignore_patterns(".ipynb_checkpoints", "__pycache__"),
 )
-for name in ("worker.js", "bridge.py", "formats.html"):
+for name in ("bridge.py", "formats.html"):
     shutil.copyfile(ROOT / "web" / name, OUT / name)
+runtime = {}
+for line in (ROOT / "web/runtime.sha256").read_text().splitlines():
+    digest, name = line.split()
+    runtime[name] = digest
+worker = (ROOT / "web/worker.js").read_text("utf8")
+assets = {
+    name: hashlib.sha256((OUT / name).read_bytes()).hexdigest()[:16]
+    for name in ("bridge.py", "core.zip", *(k + ".zip" for k in CASES))
+}
+prefix = f"const runtime={json.dumps(runtime)}, revisions={json.dumps(assets)};\n"
+(OUT / "worker.js").write_text(prefix + worker, "utf8")
+revision = hashlib.sha256((prefix + worker).encode()).hexdigest()[:16]
 page = (ROOT / "ParaTurbo.html").read_text("utf8")
 assert set(json.loads(page.split("const D = ")[1].split(";\n")[0])["names"]) == set(CASES)
 shutil.copyfile(ROOT / "docs/assets/logo.svg", OUT / "logo.svg")
@@ -51,6 +64,7 @@ for key in CASES:
 style = (ROOT / "web/site.css").read_text("utf8")
 scripts = "\n".join((ROOT / "web" / name).read_text("utf8")
                     for name in ("workspace.js", "site.js"))
+scripts = scripts.replace('new Worker("worker.js")', f'new Worker("worker.js?v={revision}")')
 page = page.replace(
     "</head>",
     '<link rel="icon" href="logo.svg">'

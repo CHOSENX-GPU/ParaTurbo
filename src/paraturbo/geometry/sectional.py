@@ -215,19 +215,17 @@ def _read(directory, *, verify=True):
                 flat: list[float] = []
                 total = len(rows_txt)
                 for i in range(count):
-                    line_no = pos + 1
-                    where = f"{name}.csv line {line_no}, expected {prefix}/{i}"
-                    _require(pos < total, where)
-                    line = rows_txt[pos]
-                    pos += 1
                     head = f"{pre_base}{i},"
-                    _require(line.startswith(head), where)
-                    tail = line[len(head) :].split(",")
-                    _require(len(tail) == dim, where)
+                    if pos >= total or not rows_txt[pos].startswith(head):
+                        raise ValueError(f"{name}.csv line {pos + 1}, expected {prefix}/{i}")
+                    tail = rows_txt[pos][len(head) :].split(",")
+                    pos += 1
+                    if len(tail) != dim:
+                        raise ValueError(f"{name}.csv line {pos}, expected {prefix}/{i}")
                     try:
                         flat.extend(map(float, tail))
                     except ValueError:
-                        raise ValueError(where + " invalid number") from None
+                        raise ValueError(f"{name}.csv line {pos}, invalid number") from None
                 return np.asarray(flat, dtype=float).reshape(count, dim)
 
             yield fast_block

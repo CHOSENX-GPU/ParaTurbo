@@ -6,11 +6,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from numbers import Integral
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.interpolate import BSpline, CubicSpline, make_interp_spline
+
+if TYPE_CHECKING:
+    from scipy.interpolate import BSpline, CubicSpline
 
 from paraturbo.errors import GeometryError, SettingsError
 from paraturbo.geometry.stream import _readonly
@@ -24,6 +26,8 @@ def _arc_curve(points: NDArray) -> CubicSpline:
     if not np.isfinite(distance[-1]) or distance[-1] <= 0:
         raise GeometryError("Each source side needs at least two distinct finite points.")
     keep = np.r_[True, np.diff(distance) > 0]
+    from scipy.interpolate import CubicSpline
+
     return CubicSpline(distance[keep] / distance[-1], points[keep], bc_type="natural", axis=0)
 
 
@@ -85,6 +89,8 @@ class SectionLoft:
             raise SettingsError("Choose source side 'suction' or 'pressure'.")
         span = _stations(suction, pressure)
         curves = tuple(_arc_curve(p) for p in (suction if side == "suction" else pressure))
+        from scipy.interpolate import make_interp_spline
+
         basis = make_interp_spline(span, np.eye(len(span)), k=min(3, len(span) - 1))
         return cls(side, span, curves, basis)
 

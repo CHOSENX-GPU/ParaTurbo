@@ -7,11 +7,13 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.interpolate import CubicSpline, RectBivariateSpline
+
+if TYPE_CHECKING:
+    from scipy.interpolate import RectBivariateSpline
 
 from paraturbo.errors import GeometryError
 from paraturbo.geometry.stream import _readonly
@@ -64,6 +66,8 @@ def _side_fractions(points):
 def _sample_side(points, chord):
     knots = _side_fractions(points)
     keep = np.r_[True, np.diff(knots) > 0]
+    from scipy.interpolate import CubicSpline
+
     spline = CubicSpline(knots[keep], points[keep], axis=0, bc_type="natural")
     return spline(chord)
 
@@ -194,6 +198,8 @@ class BladeSurface:
             pressure = grid["pressure"].copy()
             pressure[:, edges] = a
             grid = MappingProxyType(dict(grid, pressure=_readonly(pressure)))
+        from scipy.interpolate import RectBivariateSpline
+
         splines = {
             side: tuple(
                 RectBivariateSpline(*axes, xyz[:, :, j], kx=min(3, len(span) - 1)) for j in range(3)

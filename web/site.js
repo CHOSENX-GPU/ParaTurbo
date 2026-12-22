@@ -11,7 +11,7 @@ window.browserEngine = (() => {
   }
   function boot(){
     if(worker) return;
-    worker=new Worker('worker.js');
+    worker=new Worker("worker.js");
     worker.onmessage=({data})=>{
       const job=pending.get(data.id);
       if(!job)return;
@@ -23,8 +23,13 @@ window.browserEngine = (() => {
         return;
       }
       initialized=true;
-      if(!pending.size)status(say('浏览器内计算','Running locally'));
-      job.resolve(data.value);
+      if(!pending.size && job.action!=='preview')status(say('浏览器内计算','Running locally'));
+      if(data.points){
+        const points=data.points;
+        let offset=0;
+        const side=()=>Array.from({length:33},()=>[points[offset++],points[offset++],points[offset++]]);
+        job.resolve({xyz:Array.from({length:13},()=>[side(),side()])});
+      }else job.resolve(data.value);
     };
     worker.onerror=e=>{
       const err=Error(e.message || 'Worker unavailable');
@@ -35,12 +40,12 @@ window.browserEngine = (() => {
   }
   function run(action,payload,buffer){
     boot();
-    if(!initialized)status(say('正在加载计算内核，首次约 31 MB…','Loading engine · about 31 MB on first use…'));
+    if(!initialized)status(say('准备本地内核…','Preparing engine…'));
     else if(!['sample','preview'].includes(action))status(say('计算中…','Computing…'));
     return new Promise((resolve,reject)=>{
       const id=++serial;
-      pending.set(id,{resolve,reject});
-      document.body.classList.add('inFlight');
+      pending.set(id,{resolve,reject,action});
+      if(action!=='preview')document.body.classList.add('inFlight');
       worker.postMessage({id,action,payload,file:buffer},buffer?[buffer]:[]);
     });
   }
@@ -65,9 +70,12 @@ window.browserEngine = (() => {
     if(!/\.(geomturbo|zip)$/i.test(f.name)||f.size>64*1024**2){
       info.textContent=say('请选择 64 MiB 以内的 .geomTurbo 或 .zip 文件。','Choose .geomTurbo or .zip, up to 64 MiB.');return;
     }
-    info.textContent=say('正在本机读取。首次使用需下载计算内核…','Reading locally. Downloading the engine on first use…');
+    info.textContent=initialized?say('正在检查文件与坐标…','Checking geometry…'):
+      say('首次加载计算内核，文件留在本机…','Loading the engine. Your file stays on this device…');
     try{
-      const result=await run('import',{kind:/\.zip$/i.test(f.name)?'zip':'geomturbo',name:'local'},await f.arrayBuffer());
+      const buffer=await f.arrayBuffer();
+      if(file!==f)return;
+      const result=await run('import',{kind:/\.zip$/i.test(f.name)?'zip':'geomturbo',name:'local'},buffer);
       if(file!==f)return;
       model={...result,label:f.name};
       info.replaceChildren();
@@ -129,14 +137,26 @@ window.browserEngine = (() => {
     el('useGeometry').onclick=async()=>{
       if(!model)return;
       el('useGeometry').disabled=true;
-      await run('accept',{name:'local'});
-      install(model);el('importBox').close();el('useGeometry').disabled=true;
+      const selected=model;
+      try{
+        await run('accept',{name:'local'});
+        if(selected===model){install(selected);el('importBox').close();}
+      }catch(err){el('importInfo').textContent=err.message;}
     };
   }
   function idle(){
-    requestAnimationFrame(boot);
+    requestAnimationFrame(()=>{
+      boot();
+      if(!navigator.connection?.saveData && !/2g/.test(navigator.connection?.effectiveType||"")){
+        run("warm",{}).then(()=>{
+          setTimeout(()=>{
+            if(!file && !pending.size && !el('importBox').open)run('prepare',{}).catch(()=>{});
+          },400);
+        }).catch(()=>{});
+      }
+    });
     el('serverState').hidden=true;
-    el('engineStatus').innerHTML='<span class="zh">离线预览 · 进入设计后加载内核</span><span class="en">Preview · engine loads on edit</span>';
+    el('engineStatus').innerHTML='<span class="zh">预览 · 正在准备内核</span><span class="en">Preparing engine</span>';
   }
   let view;
   function busy(flag){document.body.classList.toggle("sampling",flag);}

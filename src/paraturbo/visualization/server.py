@@ -152,7 +152,7 @@ class Viewer:
                 d.save(path, x)
                 return json.loads(path.read_text(encoding="utf8"))
         if action == "/preview":
-            return dict(xyz=f(x).xyz.tolist())
+            return dict(xyz=f.coordinates(x).tolist())
         if action == "/verify_gradient":
             h = float(payload.get("step", 1e-4))
             sample_a = f(x)

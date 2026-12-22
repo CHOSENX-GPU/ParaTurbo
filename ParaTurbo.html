@@ -1302,7 +1302,7 @@
             persistState();
             update(true);
           };
-          inp.onchange = showPoint;
+          inp.onchange = () => { showPoint(); flushQuality?.(); };
         }
         $("lock" + i).onclick = () => {
           locked[i] = !locked[i];
@@ -1400,7 +1400,7 @@
             designValues[0]=Math.max(-1,Math.min(1,1-2*(pos.y-py)/uh));
             showPoint();update(true);
           };
-          svg.onlostpointercapture = ()=>{svg.onpointermove=null;persistState();};
+          svg.onlostpointercapture = ()=>{svg.onpointermove=null;persistState();flushQuality?.();};
         };
       }
 
@@ -1781,6 +1781,7 @@
       };
 
       /* Preview / sample loop with race guard */
+      let flushQuality = null;
       async function previewLoop() {
         if (previewRunning) return;
         previewRunning = true;
@@ -1806,11 +1807,16 @@
         clearTimeout(qualityTimer);
         current = null;
         $("status").textContent = "计算中";
+        $("status").className = "status-pill";
+        $("message").textContent = "";
         $("fdTableWrap").replaceChildren();
         for (const n of ["export", "exportStep", "solve", "gradientFile", "save"]) $(n).disabled = true;
         if (fast && live) { queued = { p, live }; previewLoop(); }
         if (window.browserEngine) browserEngine.busy(true);
-        qualityTimer = setTimeout(async () => {
+        const commit = async () => {
+          if (id !== version || !editing) return;
+          flushQuality = null;
+          clearTimeout(qualityTimer);
           try {
             const v = await post("sample", p);
             if (id !== version) return;
@@ -1826,7 +1832,9 @@
               live = null; draw();
             }
           } finally { if(id===version && window.browserEngine) browserEngine.busy(false); }
-        }, fast ? 100 : 0);
+        };
+        flushQuality = commit;
+        qualityTimer = setTimeout(commit, fast ? 100 : 0);
       }
 
       /* Gradient finite-difference check */
@@ -2128,6 +2136,7 @@
         resetView();
       }
       function setMode(flag) {
+        flushQuality = null;
         if (window.browserEngine) browserEngine.busy(false);
         if (flag && !online) { $("startup").hidden = false; return; }
         ++version; queued = null; clearTimeout(qualityTimer);
