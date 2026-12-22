@@ -7,7 +7,7 @@
 使用 Python 3.11 或更高版本，在终端执行
 
 ```sh
-python -m pip install https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/paraturbo-1.0.0-py3-none-any.whl
+pip install paraturbo
 python -m paraturbo view
 ```
 
@@ -15,7 +15,9 @@ python -m paraturbo view
 
 先选构型，在参数设计中调整前掠，观察叶尖位移和截面差异。检查间隙后导出 geomTurbo，回读误差见界面。双击 [ParaTurbo.html](ParaTurbo.html) 可以离线浏览预计算结果。
 
-运行 `python -m pip install jupyterlab matplotlib plotly`，在展台下载教程，再用 `python -m jupyterlab` 打开。建议从 Stage 35 的原型与改型对照开始，再读 Rotor 67 的梯度推导。
+运行 `pip install "paraturbo[notebook]"` 安装教学依赖。在展台选择构型，点击 **Notebook** 下载教程，在下载目录运行 `python -m jupyterlab`。建议从 Stage 35 的原型与改型对照开始，再读 Rotor 67 的梯度推导。
+
+[PyPI 项目页](https://pypi.org/project/paraturbo/) · 复现本版请使用 `pip install paraturbo==1.0.0`。
 
 | Machine | Notebook |
 |---|---|

@@ -7,11 +7,13 @@ ParaTurbo edits the geometry of axial and centrifugal machines. Change a blade, 
 See [data provenance](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/provenance.md).
 
 ```sh
-python -m pip install https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/paraturbo-1.0.0-py3-none-any.whl
+pip install paraturbo
 python -m paraturbo view
 ```
 
-Requires Python 3.11 or later. [Install from GitHub Releases](https://github.com/CHOSENX-GPU/ParaTurbo/releases/tag/v1.0.0) if you prefer a prebuilt wheel.
+Requires Python 3.11 or later. [PyPI](https://pypi.org/project/paraturbo/) · [GitHub Releases](https://github.com/CHOSENX-GPU/ParaTurbo/releases/tag/v1.0.0)
+
+For the six tutorials, install `pip install "paraturbo[notebook]"`. Pick a machine in the viewer, click **Notebook** and open the downloaded file with `python -m jupyterlab`.
 
 In the source tree, open [ParaTurbo.html](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/ParaTurbo.html) for offline previews. Use the command above for live edits, derivatives, optimization and verified export.
 
