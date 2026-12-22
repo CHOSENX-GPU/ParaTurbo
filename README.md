@@ -98,4 +98,8 @@ In the [web app](https://chosenx-gpu.github.io/ParaTurbo/?lang=en), choose **Imp
 
 Define [spanwise controls](docs/parameterization.md), check [clearance and contact](docs/constraints.md), then [save the design or export geomTurbo and STEP](docs/interoperability.md).
 
-[Shape derivatives](docs/derivatives.md) · [Optimization](docs/optimization.md) · [Data sources](docs/provenance.md) · [Cite](CITATION.cff) · [Contribute](CONTRIBUTING.md) · [License](LICENSE) · [Notices](NOTICE)
+[Shape derivatives](docs/derivatives.md) · [Optimization](docs/optimization.md) · [Data sources](docs/provenance.md) · [Cite](CITATION.cff) · [Contribute](CONTRIBUTING.md)
+
+## License and attribution
+
+ParaTurbo is released under the [MIT License](LICENSE). See [NOTICE](NOTICE) for third-party code and numerical references. The six example geometries have separate [source and usage notes](docs/provenance.md).

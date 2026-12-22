@@ -98,4 +98,8 @@ pip install "paraturbo[notebook]"
 
 按[几何规范](docs/geometry.md)准备轮毂、机匣及各叶排的 CSV 文件。定义[展向控制规律](docs/parameterization.md)，检查[间隙与干涉](docs/constraints.md)，再[保存设计或导出 geomTurbo 与 STEP](docs/interoperability.md)。
 
-[形状导数](docs/derivatives.md) · [优化设计](docs/optimization.md) · [数据来源](docs/provenance.md) · [引用](CITATION.cff) · [参与开发](CONTRIBUTING.md) · [License](LICENSE) · [Notices](NOTICE)
+[形状导数](docs/derivatives.md) · [优化设计](docs/optimization.md) · [数据来源](docs/provenance.md) · [引用](CITATION.cff) · [参与开发](CONTRIBUTING.md)
+
+## 许可与署名
+
+ParaTurbo 采用 [MIT 许可证](LICENSE)。第三方代码及算法出处见 [NOTICE](NOTICE)。六套示例几何的来源与使用说明见[数据说明](docs/provenance.md)。

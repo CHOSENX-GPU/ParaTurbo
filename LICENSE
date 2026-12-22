@@ -1,6 +1,8 @@
 MIT License
 
 Copyright (c) 2026 ParaTurbo Contributors
+Copyright (c) 2026 TurboAutoMesh Contributors (meridional partition,
+bounded spacing envelopes, elliptic smoothing and quality metrics only)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
