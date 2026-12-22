@@ -43,7 +43,7 @@ cases:
     source: NASA 74A / F18_N100_pressure_ratio_3
     licence: See docs/provenance.md
   ge_e3:
-    title: GE E³
+    title: GE E3
     kind: multistage compressor
     rows: 21
     geometry: ge_e3/source/ge_e3_original_counts_cruise_body.geomTurbo

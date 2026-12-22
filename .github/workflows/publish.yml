@@ -1,0 +1,25 @@
+name: Publish reviewed release to PyPI
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.ref == 'refs/tags/v1.0.0'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify GitHub Release files
+        run: |
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          mkdir dist
+          curl -fsSL "$url/SHA256SUMS" -o SHA256SUMS
+          cd dist
+          for file in paraturbo-1.0.0-py3-none-any.whl paraturbo-1.0.0.tar.gz; do
+            curl -fsSL "$url/$file" -o "$file"
+          done
+          sha256sum --strict --check ../SHA256SUMS
+      - uses: pypa/gh-action-pypi-publish@release/v1

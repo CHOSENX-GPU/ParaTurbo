@@ -4,9 +4,18 @@
 
 在六套真实构型上学习叶片改型、几何约束与梯度优化。[数据来源](docs/provenance.md)。
 
-从仓库根目录运行 `python -m pip install ".[notebook]"`，再运行 `python -m paraturbo view`。先选构型，在参数设计中调整前掠，观察叶尖位移和截面差异。检查间隙后导出 geomTurbo，回读误差见界面。双击 [ParaTurbo.html](ParaTurbo.html) 可以离线浏览预计算结果。
+使用 Python 3.11 或更高版本，在终端执行
 
-运行 `python -m jupyterlab examples`，按下表选择教程。建议从 Stage 35 的原型与改型对照开始，再读 Rotor 67 的梯度推导。
+```sh
+pip install paraturbo
+python -m paraturbo view
+```
+
+也可下载 [GitHub Release](https://github.com/CHOSENX-GPU/ParaTurbo/releases/tag/v1.0.0) 的 wheel 安装。[安装说明](docs/getting-started.md)
+
+先选构型，在参数设计中调整前掠，观察叶尖位移和截面差异。检查间隙后导出 geomTurbo，回读误差见界面。双击 [ParaTurbo.html](ParaTurbo.html) 可以离线浏览预计算结果。
+
+运行 `python -m pip install "paraturbo[notebook]"`，在展台下载教程，再用 `python -m jupyterlab` 打开。建议从 Stage 35 的原型与改型对照开始，再读 Rotor 67 的梯度推导。
 
 | Machine | Notebook |
 |---|---|

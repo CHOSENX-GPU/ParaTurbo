@@ -1,19 +1,21 @@
-![ParaTurbo](docs/assets/hero-banner.svg)
+![ParaTurbo](https://github.com/CHOSENX-GPU/ParaTurbo/raw/v1.0.0/docs/assets/hero-banner.svg)
 
-[中文](README.zh-CN.md) · [Install](docs/getting-started.md) · [Python API](docs/api.md) · [Tutorials](examples/README.md)
+[中文](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/README.zh-CN.md) · [Install](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/getting-started.md) · [Python API](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/api.md) · [Tutorials](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/README.md)
 
 ParaTurbo edits the geometry of axial and centrifugal machines. Change a blade, measure the displacement and pass derivatives to an optimizer. The six examples cover 35 blade rows and 37 blade bodies.
 
-See [data provenance](docs/provenance.md).
+See [data provenance](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/provenance.md).
 
 ```sh
-python -m pip install .
+pip install paraturbo
 python -m paraturbo view
 ```
 
-Open [ParaTurbo.html](ParaTurbo.html) for offline previews. Use the command above for live edits, derivatives, optimization and verified export.
+Requires Python 3.11 or later. [Install from GitHub Releases](https://github.com/CHOSENX-GPU/ParaTurbo/releases/tag/v1.0.0) if you prefer a prebuilt wheel.
 
-![Rotor 67 displacement in the browser](docs/assets/rotor67-design.jpg)
+In the source tree, open [ParaTurbo.html](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/ParaTurbo.html) for offline previews. Use the command above for live edits, derivatives, optimization and verified export.
+
+![Rotor 67 displacement in the browser](https://github.com/CHOSENX-GPU/ParaTurbo/raw/v1.0.0/docs/assets/rotor67-design.jpg)
 
 ## First edit
 
@@ -29,14 +31,14 @@ print(strip(x).xyz.shape, strip.check(x).contacts)
 
 | Machine | Notebook |
 |---|---|
-| [Stage 35](data/stage35/README.md) | [Blade design](examples/01_stage35_design.ipynb) |
-| [Rotor 37](data/rotor37/README.md) | [Section controls](examples/02_rotor37_section.ipynb) |
-| [Rotor 67](data/rotor67/README.md) | [Shape derivatives](examples/03_rotor67_gradient.ipynb) |
-| [NASA HECC](data/nasa_hecc/README.md) | [Splitter clearance](examples/04_hecc_splitter.ipynb) |
-| [NASA 74A](data/nasa_74a/README.md) | [Shared twist](examples/05_nasa74a_multistage.ipynb) |
-| [GE E³](data/ge_e3/README.md) | [Surrogate optimization](examples/06_ge_e3_surrogate.ipynb) |
+| [Stage 35](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/stage35/README.md) | [Blade design](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/01_stage35_design.ipynb) |
+| [Rotor 37](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/rotor37/README.md) | [Section controls](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/02_rotor37_section.ipynb) |
+| [Rotor 67](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/rotor67/README.md) | [Shape derivatives](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/03_rotor67_gradient.ipynb) |
+| [NASA HECC](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/nasa_hecc/README.md) | [Splitter clearance](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/04_hecc_splitter.ipynb) |
+| [NASA 74A](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/nasa_74a/README.md) | [Shared twist](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/05_nasa74a_multistage.ipynb) |
+| [GE E³](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/data/ge_e3/README.md) | [Surrogate optimization](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/06_ge_e3_surrogate.ipynb) |
 
 
-[Geometry](docs/geometry.md) · [Parameters](docs/parameterization.md) · [Constraints](docs/constraints.md) · [Derivatives](docs/derivatives.md) · [Optimization](docs/optimization.md) · [Exchange](docs/interoperability.md)
+[Geometry](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/geometry.md) · [Parameters](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/parameterization.md) · [Constraints](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/constraints.md) · [Derivatives](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/derivatives.md) · [Optimization](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/optimization.md) · [Exchange](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/interoperability.md)
 
-See [contributing](CONTRIBUTING.md), [license](LICENSE), [notices](NOTICE) and [citation](CITATION.cff).
+See [contributing](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/CONTRIBUTING.md), [license](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/LICENSE), [notices](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/NOTICE) and [citation](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/CITATION.cff).
