@@ -1,0 +1,51 @@
+# Public cases bundled under data/. Paths are relative to the data directory.
+# "recommended" holds the controls used for each case by the 0.1.0 case notebooks.
+cases:
+  rotor67:
+    title: NASA Rotor 67 (14 design-speed sections)
+    kind: transonic fan rotor
+    rows: 1
+    geometry: rotor67/source/rotor67.geomTurbo
+    source: NASA TP-2879 (Strazisar, Wood, Hathaway and Suder, 1989)
+    licence: US Government work, public use
+    recommended:
+      s2m: {axial_nodes: 101, span_nodes: 41}
+  rotor37:
+    title: NASA Rotor 37
+    kind: transonic compressor rotor
+    rows: 1
+    geometry: rotor37/source/rotor37.geomTurbo
+    source: NASA Lewis Stage 37 report (Moore and Reid)
+    licence: See docs/provenance.md
+    recommended:
+      s2m: {axial_nodes: 141, span_nodes: 49, gap_cells: 3, le_strength: 0.5, te_strength: 0.5}
+  stage35:
+    title: NASA Stage 35
+    kind: single compressor stage
+    rows: 2
+    geometry: stage35/source/stage35.geomTurbo
+    source: NASA Lewis Stage 35 report (Reid and Moore)
+    licence: See docs/provenance.md
+    recommended:
+      s2m: {axial_nodes: 141, span_nodes: 49, gap_cells: 3, le_strength: 0.5, te_strength: 0.5}
+  nasa_hecc:
+    title: NASA HECC
+    kind: centrifugal compressor
+    rows: 3
+    geometry: nasa_hecc/source/hecc_design_body.geomTurbo
+    source: NASA HECC / 11
+    licence: See docs/provenance.md
+  nasa_74a:
+    title: NASA 74A
+    kind: multistage compressor
+    rows: 7
+    geometry: nasa_74a/source/nasa74a_primary_F18_design_body.geomTurbo
+    source: NASA 74A / F18_N100_pressure_ratio_3
+    licence: See docs/provenance.md
+  ge_e3:
+    title: GE E³
+    kind: multistage compressor
+    rows: 21
+    geometry: ge_e3/source/ge_e3_original_counts_cruise_body.geomTurbo
+    source: GE E³ / B431
+    licence: See docs/provenance.md

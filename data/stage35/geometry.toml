@@ -1,0 +1,52 @@
+schema = "paraturbo.geometry/1"
+id = "stage35"
+length_unit = "m"
+axis = "+Z"
+handedness = "right"
+origin_m = [0, 0, 0]
+publish = false
+confidential = false
+origin_sha256 = "7bcff11f62a54c71ac2ea9fa9635beb262bf4522991e4576ba5b2213f98a819a"
+
+[shafts.main]
+rpm = -17188.7
+
+[[hub]]
+name = "hub"
+linear = false
+count = 12
+
+[[shroud]]
+name = "shroud"
+linear = false
+count = 16
+
+[[rows]]
+id = "Rotor"
+periodicity = 36
+shaft = "main"
+source_rpm = 17188.7
+motion_source = "manifest"
+
+[[rows.bodies]]
+id = "b0"
+name = "Main Blade"
+tip_gap_m = [0.0004, 0.0004]
+extensions = [0.03, 0.03]
+pressure_counts = [221, 216, 211, 207, 205, 202, 173, 196]
+suction_counts = [155, 162, 168, 174, 178, 188, 198, 201]
+
+[[rows]]
+id = "Stator"
+periodicity = 46
+omega_z_rad_s = 0.0
+source_rpm = 0.0
+motion_source = "manifest"
+
+[[rows.bodies]]
+id = "b0"
+name = "Main Blade"
+hub_gap_m = [0.000762, 0.000762]
+extensions = [0.03, 0.03]
+pressure_counts = [233, 233, 233, 231, 232, 229, 230, 229, 229]
+suction_counts = [174, 179, 176, 177, 174, 178, 174, 174, 173]

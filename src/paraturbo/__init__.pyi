@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MIT
+"""Static exports for the lazy package facade."""
+
+from paraturbo import cagd as cagd
+from paraturbo import cases as cases
+from paraturbo import design as design
+from paraturbo import export as export
+from paraturbo import fields as fields
+from paraturbo import geometry as geometry
+from paraturbo import grid as grid
+from paraturbo import law as law
+from paraturbo import optimization as optimization
+from paraturbo import plot as plot
+from paraturbo import turbo as turbo
+from paraturbo._data import data_path as data_path
+from paraturbo._workbench import explore as explore
+from paraturbo._workbench import study as study
+from paraturbo.cases import list_cases as list_cases
+from paraturbo.constraints.flow import PhysicalBlade as PhysicalBlade
+from paraturbo.design.bfm_sensitivity import BFMJacobianResult as BFMJacobianResult
+from paraturbo.design.bfm_sensitivity import bfm_jacobian as bfm_jacobian
+from paraturbo.design.builder import ModificationResult as ModificationResult
+from paraturbo.design.builder import modify as modify
+from paraturbo.design.builder import sweep_lean as sweep_lean
+from paraturbo.design.checks import CheckLimits as CheckLimits
+from paraturbo.design.checks import CheckReport as CheckReport
+from paraturbo.design.checks import check as check
+from paraturbo.design.compare import Comparison as Comparison
+from paraturbo.design.compare import compare as compare
+from paraturbo.design.families import compare_families as compare_families
+from paraturbo.design.fit3d import FitResult as FitResult
+from paraturbo.design.fit3d import fit as fit
+from paraturbo.design.matching import match_surface as match_surface
+from paraturbo.design.multi_blade import add_splitter as add_splitter
+from paraturbo.design.multi_blade import assemble_tandem_row as assemble_tandem_row
+from paraturbo.design.multi_blade import chord_coverage_ratio as chord_coverage_ratio
+from paraturbo.design.multi_blade import equivalent_solidity as equivalent_solidity
+from paraturbo.design.multi_blade import split_to_tandem as split_to_tandem
+from paraturbo.design.operators import linearize as linearize
+from paraturbo.design.parametric import Design as Design
+from paraturbo.design.parametric import Variable as Variable
+from paraturbo.design.pointset import PointSet as PointSet
+from paraturbo.design.sensitivity import JacobianResult as JacobianResult
+from paraturbo.design.sensitivity import SobolevMetric as SobolevMetric
+from paraturbo.design.sensitivity import check_adjoint_consistency as check_adjoint_consistency
+from paraturbo.design.sensitivity import jacobian as jacobian
+from paraturbo.design.sensitivity import sobolev_metric as sobolev_metric
+from paraturbo.design.sensitivity import sobolev_smooth_surface as sobolev_smooth_surface
+from paraturbo.design.sensitivity import surface_jvp as surface_jvp
+from paraturbo.design.sensitivity import surface_vjp as surface_vjp
+from paraturbo.design.subspace import ActiveSubspaceResult as ActiveSubspaceResult
+from paraturbo.design.subspace import active_subspace as active_subspace
+from paraturbo.design.vector import DesignVector as DesignVector
+from paraturbo.design.vector import DOEResult as DOEResult
+from paraturbo.design.vector import ModalBasis as ModalBasis
+from paraturbo.errors import ConstraintConflictError as ConstraintConflictError
+from paraturbo.errors import ExportError as ExportError
+from paraturbo.errors import GeometryError as GeometryError
+from paraturbo.errors import InvalidDesignError as InvalidDesignError
+from paraturbo.errors import MeshingError as MeshingError
+from paraturbo.errors import ParaTurboError as ParaTurboError
+from paraturbo.errors import ReadError as ReadError
+from paraturbo.errors import SettingsError as SettingsError
+from paraturbo.fields import blade_fields as blade_fields
+from paraturbo.fields import family_blade_fields as family_blade_fields
+from paraturbo.fields import reconstruct as reconstruct
+from paraturbo.geometry import load as load
+from paraturbo.geometry import read as read
+from paraturbo.geometry.machine import Machine as Machine
+from paraturbo.geometry.sectional import read_machine as read_machine
+from paraturbo.interfaces.delivery import DomainContract as DomainContract
+from paraturbo.interfaces.delivery import ExportReport as ExportReport
+from paraturbo.interfaces.delivery import export_turboautomesh as export_turboautomesh
+from paraturbo.interfaces.delivery import export_turbobfm as export_turbobfm
+from paraturbo.io.recipes import replay as replay
+
+__all__: list[str]
+
+__version__: str

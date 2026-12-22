@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ParaTurbo · 叶片改型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f9;color:#191d24;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main,header{max-width:1500px;width:94%;margin:auto}header,section,.line{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:68px;border-bottom:1px solid #dedfe4}header b{font-size:21px;letter-spacing:-.7px}header b:before{content:"";display:inline-block;width:12px;height:20px;border-radius:100% 0;background:#17695e;transform:skew(-16deg);margin-right:10px;vertical-align:-2px}a{color:#245388;text-decoration:none}small,p{color:#636974}section{margin:26px 0}h1,h2,p{margin:0}h1{font-size:29px;letter-spacing:-.6px}h2{font-size:17px}
+button,input,select{font:inherit;color:inherit;cursor:pointer}button,select,input[type=number]{border:1px solid #d9dce1;border-radius:9px;background:white;padding:7px 12px}
+button:hover,select:hover{background:#edf1f6}select{font-weight:600;font-size:18px}input[type=range]{width:100%;margin:18px 0 5px;accent-color:#2466bd}input[type=number]{cursor:text;width:88px;text-align:right;font-size:18px}
+.grid{display:grid;grid-template-columns:205px minmax(0,1fr) 337px;gap:16px}
+nav{display:flex;flex-direction:column;gap:5px}nav button{background:transparent;border:0;text-align:left;padding:10px 14px;font-size:16px;font-weight:600}nav small{display:block;font-size:13px;font-weight:400}nav [aria-pressed=true]{background:#e2e9f4;color:#154981}nav [aria-pressed=true] small{color:#365e89}
+article,aside{min-width:0;border-radius:17px;overflow:hidden}article{background:radial-gradient(ellipse at 45% 48%,#24384a,#101824 78%);position:relative;color:#fff;display:flex;flex-direction:column}article .line{padding:15px 20px}article button{background:#ffffff12;border-color:#ffffff28;color:white;font-size:14px}article button:hover{background:#ffffff25}#mesh{height:clamp(390px,53vh,670px);flex:1}article small{color:#cad4e1}.scale{width:170px;background:linear-gradient(90deg,#607fa7,#47c6cc,#f4e3a7,#ffa054);height:6px;border-radius:5px;margin:6px 0}
+aside{background:white;border:1px solid #dfe2e7;padding:20px}hr{border:0;border-top:1px solid #e6e8ec;margin:19px 0}#profile{display:block;width:100%;margin:6px auto}#info{font-size:14px;min-height:44px}strong{font-size:24px;font-weight:600}label{font-weight:600}#axis{font-size:13px;color:#646c78}footer{padding:20px 0 35px}summary{cursor:pointer}pre{overflow:auto;background:#e9ecf1;padding:15px;border-radius:10px}#legend{color:#17766a;font-size:13px}#tip{margin-top:5px}
+@media(max-width:1100px){.grid{grid-template-columns:minmax(0,1fr) 310px}nav{grid-column:1/-1;flex-direction:row;overflow:auto}nav button{flex:none}h1{font-size:24px}}
+@media(max-width:760px){.grid{display:flex;flex-direction:column}section{flex-wrap:wrap;margin:14px 0}#mesh{height:340px;flex:auto}article .line{padding:12px;font-size:13px}article button{padding:6px}article small{font-size:11px}.scale{width:110px}header{height:56px}select{font-size:15px}#profile{max-width:410px}}
+</style>
+<header><b>ParaTurbo</b><a id="book" download>下载 Notebook ↓</a></header>
+<main><section><div><h1 id="title"></h1><p id="tip"></p></div><button id="reset">恢复初始设置</button></section>
+<div class="grid"><nav aria-label="选择构型" id="cases"></nav>
+<article><div class="line"><b id="label"></b><button id="home">复位视角</button></div><div id="mesh"></div>
+<div class="line"><div><small>实际位移 · mm</small><div class="scale"></div><small>0　<span style="float:right" id="max"></span></small></div><small>拖动旋转 · 滚轮缩放<br>白线为所选截面</small></div></article>
+<aside><div class="line"><label for="amp" id="param"></label><div><input type="number" id="value" aria-label="控制量"><span id="unit"></span></div></div>
+<input type="range" min="-10" max="10" step="1" id="amp"><div class="line" id="axis"><span id="low"></span><button id="zero">查看原型</button><span id="high"></span></div>
+<hr><div class="line"><h2>截面对比</h2><select id="zoom" aria-label="截面位移放大"><option value="1">实际比例</option><option value="5">位移 ×5</option><option value="10">位移 ×10</option></select></div>
+<svg id="profile" viewBox="0 0 300 127" role="img" aria-label="原型和改型的截面投影"></svg>
+<div class="line"><small>┄ 原型　<span id="legend">━ 改型</span></small><label for="span" id="eta"></label></div>
+<input type="range" id="span" min="0" max="16" step="1"><hr>
+<small>全叶身最大位移</small><div><strong id="peak"></strong> mm</div><p id="info"></p></aside></div>
+<footer><details><summary>如何在 Python 中复现这次改型</summary><pre id="code"></pre><p id="note"></p></details></footer></main>
+<script>/*PLOTLY*/</script>
+<script>
+const lessons=/*LESSONS*/;
+const $=id=>document.getElementById(id), sub=(a,b)=>a.map((v,i)=>v-b[i]),dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
+const norm=a=>Math.hypot(...a),unit=a=>a.map(v=>v/norm(a)),perp=(a,x)=>unit(sub(a,x.map(t=>t*dot(a,x))));
+const camera=()=>({eye:{x:1.12,y:-2.07,z:0.645},projection:{type:'orthographic'}});
+let item,base,axes,center,limit,last,revision=0;
+const chord=r=>sub(r[0].at(-1),r[0][0]);
+const labels={sweep:'叶尖掠量',lean:'中部弯量',twist:'扭转角',thickness:'增厚量',camber:'中弧线偏移',bump:'局部增厚量'};
+function select(i){
+ item=lessons[i];revision++;
+ [...$('cases').children].forEach((b,j)=>b.setAttribute('aria-pressed',i===j));
+ $('title').textContent=item.name+' · '+item.title;
+ $('label').textContent=item.row+'　'+(item.body?'分流叶片':'主叶片');
+ $('tip').textContent=item.hint;$('book').href=item.id+'.ipynb';
+ $('param').textContent=labels[item.variable];$('unit').textContent=' '+item.unit;
+ $('low').textContent='−'+item.scale+item.unit;$('high').textContent='+'+item.scale+item.unit;
+ Object.assign($('value'),{min:-item.scale,max:item.scale,step:item.scale/10});
+ base=item.frames[10].points;
+ const x=unit(chord(base[8])),z=perp(sub(base[16][0][20],base[0][0][20]),x);
+ axes=[x,[z[1]*x[2]-z[2]*x[1],z[2]*x[0]-z[0]*x[2],z[0]*x[1]-z[1]*x[0]],z];
+ center=base[8][0][20];
+ limit=Math.max(...[0,20].map(k=>Math.max(...distances(item.frames[k].points).flat(2))));
+ $('amp').value=last=item.initial;
+ $('span').value=['lean','bump'].includes(item.variable)?8:16;
+ $('zoom').value=5;draw();
+}
+function distances(points){return points.map((r,j)=>r.map((side,s)=>side.map((p,k)=>norm(sub(p,base[j][s][k])))))}
+function draw(){
+ const k=+$('amp').value,h=+$('span').value,frame=item.frames[10+k],points=frame.points;
+ const d=distances(points),peak=Math.max(...d.flat(2)),cap=Math.max(peak,limit);
+ if(k)last=k;
+ $('value').value=+(item.scale*k/10).toFixed(4);$('zero').textContent=k?'查看原型':'返回改型';
+ $('peak').textContent=peak.toFixed(4);$('max').textContent=cap.toFixed(4);
+ $('eta').textContent='叶高 '+(100*h/16)+'%';
+ $('info').textContent='当前截面最大位移 '+Math.max(...d[h].flat()).toFixed(4)+' mm。截面放大仅用于观察。';
+ const tr=[];
+ for(const s of [0,1]){
+  const xyz=axes.map(a=>points.map(r=>r[s].map(p=>dot(sub(p,center),a))));
+  tr.push({type:'surface',x:xyz[0],y:xyz[1],z:xyz[2],surfacecolor:d.map(r=>r[s]),cmin:0,cmax:cap,
+   colorscale:[[0,'#607fa7'],[.33,'#47c6cc'],[.67,'#f4e3a7'],[1,'#ffa054']],showscale:false,
+   hovertemplate:'位移 %{surfacecolor:.4f} mm<extra></extra>',lighting:{ambient:.75,diffuse:.65,specular:.3}});
+  tr.push({type:'scatter3d',mode:'lines',x:xyz[0][h],y:xyz[1][h],z:xyz[2][h],line:{color:'white',width:5},hoverinfo:'skip'});
+ }
+ const axis={visible:false};
+ const extents=['x','y','z'].map(key=>{
+  const values=tr[0][key].flat().concat(tr[2][key].flat());
+  return Math.max(...values)-Math.min(...values);
+ });
+ const [x,y,z]=extents.map(length=>1.65*length/Math.max(...extents));
+ Plotly.react('mesh',tr,{showlegend:false,paper_bgcolor:'rgba(0,0,0,0)',margin:{t:0,b:0,l:0,r:0},
+ scene:{uirevision:revision,aspectmode:'manual',aspectratio:{x,y,z},camera:camera(),xaxis:axis,yaxis:axis,zaxis:axis}},
+ {responsive:true,scrollZoom:true,displayModeBar:false});
+ profile();
+ $('code').textContent='import paraturbo as pt\n'+
+ 'catalog = pt.cases.Catalog('+(item.local?'catalog_path':'')+')\n'+
+ 'machine = catalog.read("'+item.id+'")\ndesign = pt.Design.standard(machine, "'+item.row+'", '+item.body+')\n'+
+ 'strip = design.physical(span=17, chord=41)\nresult = strip(design.pack('+item.variable+'='+k/10+'))';
+ $('note').textContent='端壁目标间隙最大残差 '+frame.residual.toExponential(2)+' m。每个案例预先计算 21 个幅值。截面是局部平面投影，位移取三维距离。完整路径见 Notebook。';
+}
+function profile(){
+ const h=+$('span').value,r=base[h],t=item.frames[10+Number($('amp').value)].points[h];
+ const x=unit(chord(r)),y=perp(sub(r[1][20],r[0][20]),x),origin=r[0][0];
+ const paths=[0,+$('zoom').value].flatMap(f=>r.map((side,s)=>side.map((p,k)=>{
+  const v=p.map((a,i)=>a-origin[i]+f*(t[s][k][i]-a));return [dot(v,x),dot(v,y)];
+ })));
+ const ranges=[0,1].map(i=>{const a=paths.flat().map(p=>p[i]);return [Math.min(...a),Math.max(...a)]});
+ const scale=Math.min(...ranges.map(([a,b],i)=>(i?112:282)/(b-a)));
+ $('profile').innerHTML=paths.map((path,i)=>'<polyline fill="none" stroke="'+(i<2?'#748298':'#00796e')+'" stroke-width="1.6" stroke-dasharray="'+(i<2?'4 3':'none')+'" points="'+path.map(p=>p.map((v,j)=>(j?64:150)+(j?-1:1)*scale*(v-(ranges[j][0]+ranges[j][1])/2)).join(',')).join(' ')+'"/>').join('');
+}
+lessons.forEach((l,i)=>{let b=document.createElement('button');b.innerHTML=l.name+'<small>'+l.title+'</small>';b.onclick=()=>select(i);$('cases').append(b)});
+$('value').onchange=()=>{$('amp').value=Math.round(Number($('value').value)*10/item.scale);draw()};
+$('value').onkeydown=e=>{if(e.key==='Enter')e.target.blur()};
+$('amp').oninput=$('span').oninput=draw;$('zoom').onchange=profile;
+$('zero').onclick=()=>{$('amp').value=+$('amp').value?0:last;draw()};
+$('home').onclick=()=>Plotly.relayout('mesh',{'scene.camera':camera()});
+$('reset').onclick=()=>select(lessons.indexOf(item));
+select(0);
+</script><script src="language.js"></script>
+</html>

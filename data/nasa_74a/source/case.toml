@@ -1,0 +1,54 @@
+source_manifest_sha256 = "fcaf64d93486e754a961c5c67dcf12c3bd9a78db3d4cb7c575b54a91431a1d4b"
+source_geometry_sha256 = "1b8b17c3a656917deafbdbacfc82e9c9b54d6bb92b9bdccfc2ba7ed49adfac22"
+case_id = "nasa_74a"
+benchmark_id = "nasa_74a"
+point_id = "F18_N100_pressure_ratio_3"
+axis = "+Z"
+length_unit = "m"
+omega_unit = "rad/s"
+motion_status = "model_convention"
+wall_zone_status = "pending"
+geometry = "nasa74a_primary_F18_design_body.geomTurbo"
+geometry_role = "cfd_body"
+geometry_sha256 = "dfb9ba854b6b963488755dd48dfc4d2088d28c23c0780e40f39d563efeb1dd2e"
+publish = true
+confidential = false
+[shafts.main]
+rpm = 16042.3
+
+[[rows]]
+row_id = "IGV"
+blade_count = 26
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R1"
+blade_count = 28
+shaft = "main"
+
+[[rows]]
+row_id = "S1"
+blade_count = 34
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R2"
+blade_count = 32
+shaft = "main"
+
+[[rows]]
+row_id = "S2"
+blade_count = 46
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R3"
+blade_count = 39
+shaft = "main"
+
+[[rows]]
+row_id = "S3"
+blade_count = 54
+omega_z_rad_s = 0.0
+
+

@@ -1,0 +1,66 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>ParaTurbo</title>
+  <link rel="icon" type="image/svg+xml" href="studio/mark.svg">
+  <link rel="stylesheet" href="studio/studio.css">
+  <link rel="stylesheet" href="studio/panels.css">
+  <link rel="stylesheet" href="studio/responsive.css">
+  <link rel="stylesheet" href="studio/lab.css">
+</head>
+<body>
+  <header id="header"></header>
+  <main id="bench">
+    <aside id="library" aria-label="机型与方案">
+      <div id="machine"></div>
+      <div id="options"></div>
+      <div id="meridian"></div>
+    </aside>
+    <section id="viewport" aria-label="叶片三维视图" tabindex="0">
+      <div id="stage">
+        <canvas id="guides" aria-hidden="true"></canvas>
+        <canvas id="scene" aria-label="沿 Z 轴排列的叶片，拖动旋转，滚轮缩放"></canvas>
+        <canvas id="ink" aria-hidden="true"></canvas>
+      </div>
+      <div id="headline"></div>
+      <div id="camera" role="group" aria-label="镜头"></div>
+      <div id="tools" role="group" aria-label="视图控制"></div>
+      <div id="callout"></div>
+      <div id="hover" hidden></div>
+      <div id="legend"></div>
+      <div id="transport"></div>
+      <div id="busy" role="status">正在载入叶片</div>
+    </section>
+    <aside id="inspector" aria-label="测量与检查">
+      <div id="tabs"></div>
+      <div id="details"></div>
+      <div id="actions"></div>
+    </aside>
+  </main>
+  <main id="collection" hidden></main>
+  <div id="shade" hidden></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" role="status"></div>
+  <noscript>此离线视图需要启用 JavaScript。</noscript>
+  <script src="studio/language.js"></script>
+<script>window.ATLAS = Object.create(null);</script>
+  <script src="viewer/workspace.js"></script>
+  <script src="studio/kernel.js"></script>
+  <script src="studio/native.js"></script>
+  <script src="studio/surface.js"></script>
+  <script src="studio/stage.js"></script>
+  <script src="studio/ui.js"></script>
+  <script src="studio/fallback.js"></script>
+  <script src="studio/plots.js"></script>
+  <script src="studio/view.js"></script>
+  <script src="studio/panels.js"></script>
+  <script src="studio/gallery.js"></script>
+  <script src="studio/instruments.js"></script>
+  <script src="studio/lab.js"></script>
+  <script src="studio/app.js"></script>
+</body>
+</html>

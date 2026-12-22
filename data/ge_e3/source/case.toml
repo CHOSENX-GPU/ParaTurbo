@@ -1,0 +1,322 @@
+source_manifest_sha256 = "ee1897337b138fcf2e3d5e670f2e6a4d3d3f8ba8f6e45ec49c3cb21ed3e1f1e8"
+source_geometry_sha256 = "dc2f2b7c789f2280f2c4f345031f6f1ece6dbf5232a3c57535f172bb9556a76a"
+case_id = "ge_e3"
+benchmark_id = "ge_e3"
+point_id = "B431"
+axis = "+Z"
+length_unit = "m"
+omega_unit = "rad/s"
+wall_zone_status = "model_midplanes_not_hardware"
+rotation_sign_basis = "CAD (x,y,z) mapped to (y,z,x), preserving the model rotation sign."
+mass_flow_kg_s = 55.3019817504
+geometry = "ge_e3_original_counts_cruise_body.geomTurbo"
+geometry_role = "cfd_body"
+geometry_sha256 = "5cb8f1b86967f0f22ab1852a41b1f33783dcc685a5a8114135910fe6901fd1e2"
+publish = true
+confidential = false
+[[rows]]
+row_id = "IGV"
+blade_count = 32
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R1"
+blade_count = 28
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S1"
+blade_count = 50
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R2"
+blade_count = 38
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S2"
+blade_count = 68
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R3"
+blade_count = 50
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S3"
+blade_count = 82
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R4"
+blade_count = 60
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S4"
+blade_count = 92
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R5"
+blade_count = 70
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S5"
+blade_count = 110
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R6"
+blade_count = 80
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S6"
+blade_count = 120
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R7"
+blade_count = 82
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S7"
+blade_count = 112
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R8"
+blade_count = 84
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S8"
+blade_count = 104
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R9"
+blade_count = 88
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S9"
+blade_count = 118
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "R10"
+blade_count = 96
+omega_z_rad_s = 1286.3057598015946
+
+[[rows]]
+row_id = "S10"
+blade_count = 140
+omega_z_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_0"
+wall = "hub"
+row_id = "IGV"
+lab_motion = "stationary"
+z_start_m = 4.768912737999999
+z_end_m = 5.212024529370737
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_1"
+wall = "hub"
+row_id = "R1"
+lab_motion = "rotating"
+z_start_m = 5.212024529370737
+z_end_m = 5.323053327192728
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_2"
+wall = "hub"
+row_id = "S1"
+lab_motion = "stationary"
+z_start_m = 5.323053327192728
+z_end_m = 5.372745565081861
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_3"
+wall = "hub"
+row_id = "R2"
+lab_motion = "rotating"
+z_start_m = 5.372745565081861
+z_end_m = 5.44256746176648
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_4"
+wall = "hub"
+row_id = "S2"
+lab_motion = "stationary"
+z_start_m = 5.44256746176648
+z_end_m = 5.481854482419448
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_5"
+wall = "hub"
+row_id = "R3"
+lab_motion = "rotating"
+z_start_m = 5.481854482419448
+z_end_m = 5.5357012316132845
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_6"
+wall = "hub"
+row_id = "S3"
+lab_motion = "stationary"
+z_start_m = 5.5357012316132845
+z_end_m = 5.568323218517836
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_7"
+wall = "hub"
+row_id = "R4"
+lab_motion = "rotating"
+z_start_m = 5.568323218517836
+z_end_m = 5.612574081332924
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_8"
+wall = "hub"
+row_id = "S4"
+lab_motion = "stationary"
+z_start_m = 5.612574081332924
+z_end_m = 5.641731286428065
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_9"
+wall = "hub"
+row_id = "R5"
+lab_motion = "rotating"
+z_start_m = 5.641731286428065
+z_end_m = 5.679303511144461
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_10"
+wall = "hub"
+row_id = "S5"
+lab_motion = "stationary"
+z_start_m = 5.679303511144461
+z_end_m = 5.710057597318752
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_11"
+wall = "hub"
+row_id = "R6"
+lab_motion = "rotating"
+z_start_m = 5.710057597318752
+z_end_m = 5.745916188585901
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_12"
+wall = "hub"
+row_id = "S6"
+lab_motion = "stationary"
+z_start_m = 5.745916188585901
+z_end_m = 5.773049747103601
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_13"
+wall = "hub"
+row_id = "R7"
+lab_motion = "rotating"
+z_start_m = 5.773049747103601
+z_end_m = 5.804491543656375
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_14"
+wall = "hub"
+row_id = "S7"
+lab_motion = "stationary"
+z_start_m = 5.804491543656375
+z_end_m = 5.837464856579439
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_15"
+wall = "hub"
+row_id = "R8"
+lab_motion = "rotating"
+z_start_m = 5.837464856579439
+z_end_m = 5.873616775181858
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_16"
+wall = "hub"
+row_id = "S8"
+lab_motion = "stationary"
+z_start_m = 5.873616775181858
+z_end_m = 5.90351904400271
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_17"
+wall = "hub"
+row_id = "R9"
+lab_motion = "rotating"
+z_start_m = 5.90351904400271
+z_end_m = 5.926833235077765
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_18"
+wall = "hub"
+row_id = "S9"
+lab_motion = "stationary"
+z_start_m = 5.926833235077765
+z_end_m = 5.95497513390713
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "hub_19"
+wall = "hub"
+row_id = "R10"
+lab_motion = "rotating"
+z_start_m = 5.95497513390713
+z_end_m = 5.982312197154743
+omega_rad_s = 1286.3057598015946
+
+[[wall_zones]]
+zone_id = "hub_20"
+wall = "hub"
+row_id = "S10"
+lab_motion = "stationary"
+z_start_m = 5.982312197154743
+z_end_m = 6.019800762
+omega_rad_s = 0.0
+
+[[wall_zones]]
+zone_id = "shroud"
+wall = "shroud"
+lab_motion = "stationary"
+z_start_m = 4.845181826
+z_end_m = 6.019801269999999
+omega_rad_s = 0.0
+
+[inlet]
+total_pressure_Pa = 101325.0
+total_temperature_K = 288.15
+

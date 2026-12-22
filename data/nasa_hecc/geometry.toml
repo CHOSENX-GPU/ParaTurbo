@@ -1,0 +1,77 @@
+schema = "paraturbo.geometry/1"
+id = "nasa_hecc"
+length_unit = "m"
+axis = "+Z"
+handedness = "right"
+origin_m = [0, 0, 0]
+publish = true
+confidential = false
+origin_sha256 = "801da2a1191207666e0b7a9a47bc3307f992e2147fd21d31ee3cb373b19f9e55"
+
+[[hub]]
+name = "hub"
+linear = true
+count = 350
+
+[[shroud]]
+name = "shroud"
+linear = true
+count = 310
+
+[[rows]]
+id = "R1"
+periodicity = 15
+omega_z_rad_s = -2281.7387443022667
+source_rpm = -21789.0
+motion_source = "manifest"
+
+[[rows.bodies]]
+id = "b0"
+name = "Main Blade"
+tip_gap_m = [0.0003048, 0.0003048]
+extensions = [0.02, 0.02]
+pressure_counts = [101, 101, 101, 101, 101, 101, 101, 101, 101, 101, 101]
+suction_counts = [101, 101, 101, 101, 101, 101, 101, 101, 101, 101, 101]
+
+[[rows.bodies]]
+id = "b1"
+name = "Splitter"
+tip_gap_m = [0.0003048, 0.0003048]
+extensions = [0.02, 0.02]
+pressure_counts = [101, 101, 101, 101, 101, 101, 101, 101, 101, 101, 101]
+suction_counts = [101, 101, 101, 101, 101, 101, 101, 101, 101, 101, 101]
+
+[[rows]]
+id = "D1"
+periodicity = 20
+omega_z_rad_s = 0.0
+source_rpm = 0.0
+motion_source = "manifest"
+
+[[rows.bodies]]
+id = "b0"
+name = "Main Blade"
+extensions = [0.02, 0.02]
+pressure_counts = [99, 99]
+suction_counts = [99, 99]
+
+[[rows.bodies]]
+id = "b1"
+name = "Splitter"
+extensions = [0.02, 0.02]
+pressure_counts = [99, 99]
+suction_counts = [99, 99]
+
+[[rows]]
+id = "EGV"
+periodicity = 60
+omega_z_rad_s = 0.0
+source_rpm = 0.0
+motion_source = "manifest"
+
+[[rows.bodies]]
+id = "b0"
+name = "Main Blade"
+extensions = [0.02, 0.02]
+pressure_counts = [101, 101]
+suction_counts = [101, 101]

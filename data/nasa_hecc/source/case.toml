@@ -1,0 +1,34 @@
+source_manifest_sha256 = "b43273b5316f21e95ad64cb491bdde058956ed6c4aaf10519b806d3eb0df2e58"
+source_geometry_sha256 = "715b7eb72743ca3fa7b40546ec28216224f141d1a047e6fb1b4370015cd9dbc2"
+case_id = "nasa_hecc"
+benchmark_id = "nasa_hecc"
+point_id = "11"
+axis = "+Z"
+length_unit = "m"
+omega_unit = "rad/s"
+wall_zone_status = "pending"
+mass_flow_kg_s = 5.00085587925
+geometry = "hecc_design_body.geomTurbo"
+geometry_role = "cfd_body"
+geometry_sha256 = "801da2a1191207666e0b7a9a47bc3307f992e2147fd21d31ee3cb373b19f9e55"
+publish = true
+confidential = false
+[[rows]]
+row_id = "R1"
+blade_count = 15
+omega_z_rad_s = -2281.7387443022667
+
+[[rows]]
+row_id = "D1"
+blade_count = 20
+omega_z_rad_s = 0.0
+
+[[rows]]
+row_id = "EGV"
+blade_count = 60
+omega_z_rad_s = 0.0
+
+[inlet]
+total_pressure_Pa = 101325
+total_temperature_K = 288.15
+

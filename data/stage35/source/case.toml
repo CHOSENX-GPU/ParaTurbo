@@ -1,0 +1,22 @@
+case_id = "stage35"
+point_id = "design"
+axis = "+Z"
+length_unit = "m"
+omega_unit = "rad/s"
+geometry = "stage35.geomTurbo"
+geometry_sha256 = "7bcff11f62a54c71ac2ea9fa9635beb262bf4522991e4576ba5b2213f98a819a"
+publish = false
+confidential = false
+
+[shafts.main]
+rpm = -17188.7
+
+[[rows]]
+row_id = "Rotor"
+blade_count = 36
+shaft = "main"
+
+[[rows]]
+row_id = "Stator"
+blade_count = 46
+omega_z_rad_s = 0.0

@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "paraturbo"
+version = "1.0.0"
+description = "Parametric turbomachinery geometry, rational blade surfaces, shape derivatives, stage restacking and STEP exchange"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "LICENSE.unsflow", "LICENSE.MPL-2.0", "NOTICE"]
+dependencies = ["numpy>=1.26", "scipy>=1.12", "PyYAML>=6"]
+keywords = ["turbomachinery", "compressor", "parametric-design", "blade-geometry", "NURBS", "adjoint", "STEP"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.optional-dependencies]
+gallery = ["plotly>=6", "nbformat>=5"]
+test = ["pytest>=8", "jupytext>=1.16", "hypothesis>=6.100"]
+dev = ["pytest>=8", "ruff>=0.6", "jupytext>=1.16", "hypothesis>=6.100", "nbstripout>=0.7", "pre-commit>=3"]
+docs = ["sphinx>=7", "myst-parser>=3", "myst-nb>=1", "numpydoc>=1.7", "furo>=2024.1"]
+review = ["matplotlib>=3.8"]
+plot = ["matplotlib>=3.8"]
+notebook = ["jupyterlab>=4", "plotly>=6", "nbclient>=0.10", "ipykernel>=6", "matplotlib>=3.8", "jupytext>=1.16"]
+
+[project.scripts]
+paraturbo-gallery = "paraturbo.visualization.gallery:main"
+paraturbo = "paraturbo.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/paraturbo"]
+exclude = ["*.lnk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+addopts = "-ra --strict-markers"
+markers = ["slow: a test that takes more than five seconds"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = [".work", "cases_private", "examples/**/*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "NPY", "D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["D", "E501"]
+"tools/**/*.py" = ["D"]
+# Example scripts start with the jupytext header and read like notebook cells.
+"examples/**/*.py" = ["D100", "E402"]
+# Upstream unsflow kernels keep their original text (see LICENSE.unsflow).
+"src/paraturbo/grid/_tfi.py" = ["D", "E", "UP", "NPY"]
+"src/paraturbo/_internal/donors.py" = ["D", "E", "UP", "NPY"]
+
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src", "/tests", "/examples", "/data", "/ParaTurbo.html", "/docs",
+    "/CONTRIBUTING.md", "/README*.md",
+    "/LICENSE*", "/NOTICE", "/pyproject.toml", "/.github", "/.gitignore", "/CITATION.cff",
+]
+exclude = ["*.pyc", "**/__pycache__/**"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"data" = "paraturbo/data"
+"examples" = "paraturbo/examples"
+"ParaTurbo.html" = "paraturbo/ParaTurbo.html"

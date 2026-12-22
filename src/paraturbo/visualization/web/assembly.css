@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: MIT */
+body.assembly{--left:clamp(204px,15vw,258px);--right:clamp(282px,21vw,372px)}
+.assembly nav a,.assembly nav span{height:31px;color:var(--dim);display:inline-flex;align-items:center;font-size:13px;padding:0 11px;border-radius:7px;white-space:nowrap}
+.assembly nav a:hover{background:var(--surface);color:var(--text)}
+.assembly nav span.here{color:var(--text)}
+.assembly #machine>.bar{width:100%;padding:5px 9px 2px}
+.assembly #machine>.bar small{margin-left:auto}
+.assembly #machine h3{font-size:14px}
+.assembly #options{scrollbar-width:thin;padding:0 10px}
+.pick-engine{width:100%;justify-content:flex-start;height:clamp(51px,6.3vh,81px);padding:6px 8px;gap:12px;border-radius:9px;font-size:13px;text-align:left;position:relative}
+.pick-engine:hover,.unit:hover{background:var(--surface)}
+.pick-engine.current,.unit.current{background:var(--lift)}
+.pick-engine img{width:clamp(46px,3.8vw,70px);height:94%;border-radius:6px;object-fit:cover;filter:grayscale(.55)}
+.pick-engine .ico{margin-left:auto;color:var(--dim)}
+.pick-engine b,.pick-engine small{display:block}.pick-engine b{font-weight:500;letter-spacing:-.15px}
+.pick-engine small{margin-top:3px;color:var(--dim);font-size:11px}
+.assembly #meridian .plot{display:block;width:100%;margin:3px 0}
+.assembly #meridian{cursor:default}
+.assembly #stage{inset:82px 1px 70px}
+.assembly #headline p{font-size:13px;color:var(--muted)}
+.assembly #viewport:before{background:radial-gradient(ellipse at 55% 47%,#25262a 1%,#151518 53%,#101011 85%)}
+.assembly.light #viewport:before{background:radial-gradient(ellipse at 55% 47%,#e1e1e4,#fafafa 68%)}
+.assembly #transport{max-width:480px}
+.assembly #legend{bottom:26px;left:24px;width:auto}
+.asm-key{display:flex;gap:6px;font-size:11px;align-items:center;height:34px;color:var(--dim)}
+.asm-key i{width:7px;height:7px;border-radius:50%;background:var(--peach)}
+.asm-key i:nth-child(2){margin-left:9px;background:#91b0d4}
+.asm-key i:nth-child(3){margin-left:9px;background:#888991}
+.assembly #details .row-list{margin:16px 0 4px;max-height:33vh;overflow:auto;overscroll-behavior:contain;border-bottom:1px solid var(--border);padding-bottom:12px}
+.assembly .unit{display:grid;grid-template-columns:28px 1fr 38px 49px;width:100%;height:36px;padding:0 10px;font-size:12px;text-align:left;color:var(--muted);border-radius:7px;gap:8px}
+.unit b{font-weight:500;color:var(--text)}
+.unit span{text-align:right}.unit em{font:11.5px var(--font)}
+.unit.current b,.unit.current small{color:var(--peach)}
+.assembly #details .plot{margin-top:15px}
+.assembly #details .segmented{margin-top:12px}
+.assembly #details .metric strong{font-size:13px}
+.assembly #details h3{font-size:14px}
+@media(max-width:1350px){.assembly nav{gap:4px}.assembly nav a,.assembly nav span{padding-inline:8px}.assembly #legend{bottom:84px}.assembly #stage{bottom:94px}}
+@container(max-width:935px){.assembly #legend{bottom:80px}.assembly #stage{bottom:102px}.assembly #headline{max-width:calc(100% - 253px)}}
+@container(max-width:645px){.assembly #headline{max-width:48%}.assembly #headline p{font-size:11px}.assembly #camera{top:20px;right:10px}.assembly #camera button{font-size:11px;padding-inline:7px}}
+@container(max-width:508px){.assembly #headline{max-width:100%}.assembly #headline h1{max-width:none}.assembly #camera{top:59px;left:14px;right:auto}.assembly #stage{top:95px;bottom:132px}.assembly #legend{bottom:102px;left:12px}}
+@media(max-width:730px){.assembly nav{max-width:100%;overflow:auto;justify-content:flex-start}.assembly nav a,.assembly nav span{font-size:12px;padding-inline:6px}}
+

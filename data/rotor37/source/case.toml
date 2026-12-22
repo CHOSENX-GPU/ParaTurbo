@@ -1,0 +1,17 @@
+case_id = "rotor37"
+point_id = "design"
+axis = "+Z"
+length_unit = "m"
+omega_unit = "rad/s"
+geometry = "rotor37.geomTurbo"
+geometry_sha256 = "e75abf0d171c9a9db6cf8d4ec07f84008b0b6f073c9837791067b197b6864a14"
+publish = false
+confidential = false
+
+[shafts.main]
+rpm = -17188.7
+
+[[rows]]
+row_id = "row 1"
+blade_count = 36
+shaft = "main"
