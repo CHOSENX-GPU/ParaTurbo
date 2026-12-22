@@ -134,6 +134,7 @@ window.browserEngine = (() => {
     };
   }
   function idle(){
+    requestAnimationFrame(boot);
     el('serverState').hidden=true;
     el('engineStatus').innerHTML='<span class="zh">离线预览 · 进入设计后加载内核</span><span class="en">Preview · engine loads on edit</span>';
   }

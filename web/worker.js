@@ -5,9 +5,15 @@ async function bytes(url) {
   if (!response.ok) throw Error(url + " · " + response.status);
   return new Uint8Array(await response.arrayBuffer());
 }
+// Prepare the small loader and dependency index while previewing the geometry.
+// Do not start WebAssembly or download numerical libraries until the user edits.
+const root = new URL("runtime/",location.href).href;
+const lock = bytes("runtime/pyodide-lock.json").then(data => new TextDecoder().decode(data)).catch(()=>null);
+importScripts("runtime/pyodide.js");
 async function boot() {
-  importScripts("runtime/pyodide.js");
-  const engine = loadPyodide({ indexURL: new URL("runtime/",location.href).href, packages:["numpy","scipy","pyyaml"] });
+  const lockFileContents = await lock;
+  const engine = loadPyodide({ indexURL: root, packageBaseUrl:root, lockFileContents,
+    packages:["numpy","scipy","pyyaml"] });
   const [core, bridge, py] = await Promise.all([bytes("core.zip"), bytes("bridge.py"),engine]);
   py.unpackArchive(core, "zip");
   py.runPython(new TextDecoder().decode(bridge));
