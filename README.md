@@ -1,13 +1,13 @@
 ![ParaTurbo](https://github.com/CHOSENX-GPU/ParaTurbo/raw/v1.0.0/docs/assets/hero-banner.svg)
 
-[中文](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/README.zh-CN.md) · [Install](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/getting-started.md) · [Python API](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/api.md) · [Tutorials](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/README.md)
+[中文](https://github.com/CHOSENX-GPU/ParaTurbo/blob/main/README.zh-CN.md) · [Install](https://github.com/CHOSENX-GPU/ParaTurbo/blob/main/docs/getting-started.md) · [Python API](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/api.md) · [Tutorials](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/examples/README.md)
 
 ParaTurbo edits the geometry of axial and centrifugal machines. Change a blade, measure the displacement and pass derivatives to an optimizer. The six examples cover 35 blade rows and 37 blade bodies.
 
 See [data provenance](https://github.com/CHOSENX-GPU/ParaTurbo/blob/v1.0.0/docs/provenance.md).
 
 ```sh
-pip install paraturbo
+python -m pip install https://github.com/CHOSENX-GPU/ParaTurbo/releases/download/v1.0.0/paraturbo-1.0.0-py3-none-any.whl
 python -m paraturbo view
 ```
 
